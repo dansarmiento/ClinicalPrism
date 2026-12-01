@@ -1,0 +1,144 @@
+[build-system]
+requires = ["hatchling>=1.25,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "clinicalprism"
+version = "0.1.0"
+description = "Headless-first clinical analytics and OMOP cohort intelligence platform."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pydantic>=2.10,<3",
+]
+
+[dependency-groups]
+dev = [
+    "import-linter>=2.1,<3",
+    "pytest>=8.3,<9",
+    "ruff>=0.8,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["engine", "data_platform", "eval_lab", "desktop_ui"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.importlinter]
+root_packages = ["engine", "data_platform", "eval_lab", "desktop_ui"]
+
+[[tool.importlinter.contracts]]
+name = "Contracts zero internal dependencies"
+type = "forbidden"
+source_modules = ["engine.contracts"]
+forbidden_modules = [
+    "engine.terminology",
+    "engine.orchestrator",
+    "engine.analytics",
+    "engine.presentation",
+    "data_platform",
+    "eval_lab",
+    "desktop_ui",
+]
+
+[[tool.importlinter.contracts]]
+name = "Engine leaf siblings are independent"
+type = "independence"
+modules = [
+    "engine.terminology",
+    "engine.analytics",
+    "engine.presentation",
+]
+
+[[tool.importlinter.contracts]]
+name = "Engine leaf siblings only depend on contracts"
+type = "forbidden"
+source_modules = [
+    "engine.terminology",
+    "engine.analytics",
+    "engine.presentation",
+]
+forbidden_modules = [
+    "engine.orchestrator",
+    "data_platform",
+    "eval_lab",
+    "desktop_ui",
+]
+
+[[tool.importlinter.contracts]]
+name = "Orchestrator stays inside engine"
+type = "forbidden"
+source_modules = ["engine.orchestrator"]
+forbidden_modules = [
+    "data_platform",
+    "eval_lab",
+    "desktop_ui",
+]
+
+[[tool.importlinter.contracts]]
+name = "Data platform submodules are independent"
+type = "independence"
+modules = [
+    "data_platform.ingest",
+    "data_platform.dbt_omop",
+]
+
+[[tool.importlinter.contracts]]
+name = "Data platform only imports pure contracts"
+type = "forbidden"
+source_modules = ["data_platform"]
+forbidden_modules = [
+    "engine.terminology",
+    "engine.orchestrator",
+    "engine.analytics",
+    "engine.presentation",
+    "eval_lab",
+    "desktop_ui",
+]
+
+[[tool.importlinter.contracts]]
+name = "Desktop UI only imports contracts and orchestrator"
+type = "forbidden"
+source_modules = ["desktop_ui"]
+forbidden_modules = [
+    "engine.terminology",
+    "engine.analytics",
+    "engine.presentation",
+    "data_platform",
+    "eval_lab",
+]
+
+[[tool.importlinter.contracts]]
+name = "Eval lab dev and holdout are mutually quarantined"
+type = "independence"
+modules = [
+    "eval_lab.dev",
+    "eval_lab.holdout",
+]
+
+[[tool.importlinter.contracts]]
+name = "Eval lab never imports data platform or desktop UI"
+type = "forbidden"
+source_modules = ["eval_lab"]
+forbidden_modules = [
+    "data_platform",
+    "desktop_ui",
+]
+
+[[tool.importlinter.contracts]]
+name = "Nothing outside eval lab imports eval lab"
+type = "forbidden"
+source_modules = [
+    "engine",
+    "data_platform",
+    "desktop_ui",
+]
+forbidden_modules = ["eval_lab"]

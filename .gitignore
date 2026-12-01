@@ -1,0 +1,26 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Python virtual environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# macOS OS artifacts
+.DS_Store
+
+# Bulk raw CSV/Parquet data (never commit raw Synthea or vocab dumps)
+data_platform/raw_data/
+
+# Note: Benchmark JSON/YAML definitions under eval_lab/holdout/ are intentionally
+# NOT gitignored so that M6 Holdout definitions remain version-controlled in Git.
+# Search/indexing exclusion is enforced separately via .ignore, .rgignore, and AGENTS.md.

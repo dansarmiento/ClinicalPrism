@@ -21,6 +21,12 @@ build/
 # Bulk raw CSV/Parquet data (never commit raw Synthea or vocab dumps)
 data_platform/raw_data/
 
+# dbt build artifacts & logs
+data_platform/dbt_omop/target/
+data_platform/dbt_omop/logs/
+data_platform/dbt_omop/dbt_packages/
+data_platform/dbt_omop/.user.yml
+
 # Note: Benchmark JSON/YAML definitions under eval_lab/holdout/ are intentionally
 # NOT gitignored so that M6 Holdout definitions remain version-controlled in Git.
 # Search/indexing exclusion is enforced separately via .ignore, .rgignore, and AGENTS.md.

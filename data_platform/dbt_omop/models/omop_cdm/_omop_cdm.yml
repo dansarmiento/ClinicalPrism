@@ -1,0 +1,275 @@
+version: 2
+
+models:
+  - name: person
+    columns:
+      - name: person_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: gender_concept_id
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+      - name: person_source_value
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+
+  - name: observation_period
+    columns:
+      - name: observation_period_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: person_id
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+          - relationships:
+              arguments:
+                to: ref('person')
+                field: person_id
+              config:
+                severity: error
+
+  - name: visit_occurrence
+    columns:
+      - name: visit_occurrence_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: person_id
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+          - relationships:
+              arguments:
+                to: ref('person')
+                field: person_id
+              config:
+                severity: error
+
+  - name: condition_occurrence
+    columns:
+      - name: condition_occurrence_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: person_id
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+          - relationships:
+              arguments:
+                to: ref('person')
+                field: person_id
+              config:
+                severity: error
+      - name: visit_occurrence_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('visit_occurrence')
+                field: visit_occurrence_id
+              config:
+                severity: error
+                where: "visit_occurrence_id is not null"
+
+  - name: drug_exposure
+    columns:
+      - name: drug_exposure_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: person_id
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+          - relationships:
+              arguments:
+                to: ref('person')
+                field: person_id
+              config:
+                severity: error
+      - name: visit_occurrence_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('visit_occurrence')
+                field: visit_occurrence_id
+              config:
+                severity: error
+                where: "visit_occurrence_id is not null"
+
+  - name: procedure_occurrence
+    columns:
+      - name: procedure_occurrence_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: person_id
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+          - relationships:
+              arguments:
+                to: ref('person')
+                field: person_id
+              config:
+                severity: error
+
+  - name: measurement
+    columns:
+      - name: measurement_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: person_id
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+          - relationships:
+              arguments:
+                to: ref('person')
+                field: person_id
+              config:
+                severity: error
+
+  - name: observation
+    columns:
+      - name: observation_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: person_id
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+          - relationships:
+              arguments:
+                to: ref('person')
+                field: person_id
+              config:
+                severity: error
+
+  - name: device_exposure
+    columns:
+      - name: device_exposure_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: person_id
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+          - relationships:
+              arguments:
+                to: ref('person')
+                field: person_id
+              config:
+                severity: error
+
+  - name: condition_era
+    columns:
+      - name: condition_era_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: person_id
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+          - relationships:
+              arguments:
+                to: ref('person')
+                field: person_id
+              config:
+                severity: error
+
+  - name: drug_era
+    columns:
+      - name: drug_era_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: person_id
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+          - relationships:
+              arguments:
+                to: ref('person')
+                field: person_id
+              config:
+                severity: error
+
+  - name: cdm_source
+    columns:
+      - name: cdm_source_name
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error

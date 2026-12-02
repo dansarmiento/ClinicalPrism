@@ -1,0 +1,357 @@
+catalog_version: "2.1.0"
+generated_at: "2026-12-01T00:00:00Z"
+
+tables:
+  - schema_name: analytics_mart
+    table_name: mart_patient_summary
+    grain_statement: "One row per distinct person (person_id) in the Synthea v3.3.0 Massachusetts 10K cohort."
+    dual_key_columns:
+      - concept_id_column: gender_concept_id
+        concept_name_column: gender_name
+        domain: Person
+        description: "Standard OMOP Gender concept_id paired with concept_name."
+      - concept_id_column: race_concept_id
+        concept_name_column: race_name
+        domain: Person
+        description: "Standard OMOP Race concept_id paired with concept_name (NULL when Synthea race='other')."
+      - concept_id_column: ethnicity_concept_id
+        concept_name_column: ethnicity_name
+        domain: Person
+        description: "Standard OMOP Ethnicity concept_id paired with concept_name."
+    anti_duplication_warnings:
+      - "Patient-level grain (1 row per person_id); do NOT join directly to event tables without aggregating or counting DISTINCT person_id."
+      - "Contains ZERO hardcoded disease boolean flags; define disease cohorts via vocab.concept_ancestor + clinical event marts."
+
+  - schema_name: analytics_mart
+    table_name: mart_encounters
+    grain_statement: "One row per clinical encounter (visit_occurrence_id) with mapped standard visit_concept_id > 0."
+    dual_key_columns:
+      - concept_id_column: visit_concept_id
+        concept_name_column: visit_name
+        domain: Visit
+        description: "Standard OMOP Visit concept_id paired with concept_name."
+      - concept_id_column: primary_diagnosis_concept_id
+        concept_name_column: primary_diagnosis_name
+        domain: Condition
+        description: "Deterministic primary condition concept_id/name per encounter ordered by (condition_start_date ASC, condition_occurrence_id ASC), or NULL if none."
+    anti_duplication_warnings:
+      - "Use COUNT(DISTINCT person_id) for patient counts because a person can have multiple encounters."
+      - "primary_diagnosis_concept_id selects one condition deterministically via (condition_start_date ASC, condition_occurrence_id ASC); multi-condition ties resolve consistently via condition_occurrence_id."
+      - "is_30d_readmission applies strictly to inpatient visits (visit_concept_id = 9201) using overlap-safe EXISTS where prior inpatient visit_end_date is 1 to 30 days before visit_start_date (excluding same-day 0-day transfers)."
+
+  - schema_name: analytics_mart
+    table_name: mart_conditions
+    grain_statement: "One row per mapped condition occurrence (condition_occurrence_id, condition_concept_id > 0)."
+    dual_key_columns:
+      - concept_id_column: condition_concept_id
+        concept_name_column: condition_name
+        domain: Condition
+        description: "Standard SNOMED condition concept_id paired with concept_name."
+      - concept_id_column: visit_concept_id
+        concept_name_column: visit_name
+        domain: Visit
+        description: "Linked encounter Visit concept_id paired with visit_name."
+    anti_duplication_warnings:
+      - "A single patient may record the same condition across multiple visits; always use COUNT(DISTINCT person_id) for patient prevalence."
+      - "Condition concept sets MUST expand via vocab.concept_ancestor before filtering condition_concept_id."
+
+  - schema_name: analytics_mart
+    table_name: mart_measurements
+    grain_statement: "One row per mapped lab or vital sign measurement (measurement_id, measurement_concept_id > 0)."
+    dual_key_columns:
+      - concept_id_column: measurement_concept_id
+        concept_name_column: measurement_name
+        domain: Measurement
+        description: "Standard LOINC/SNOMED measurement concept_id paired with concept_name."
+      - concept_id_column: value_as_concept_id
+        concept_name_column: value_as_concept_name
+        domain: Measurement
+        description: "Categorical result concept_id/name (e.g., Yes/No), or NULL for numeric-only tests."
+      - concept_id_column: unit_concept_id
+        concept_name_column: unit_name
+        domain: Measurement
+        description: "Standard UCUM unit concept_id/name (including 'U/L' -> '[iU]/L'), or NULL when unit is unmapped or absent."
+    anti_duplication_warnings:
+      - "Filter is_latest_per_patient_concept = TRUE for cross-sectional latest-value per patient to avoid longitudinal row fanout."
+      - "Always check unit_name / unit_concept_id before aggregating value_as_number across concepts."
+
+  - schema_name: analytics_mart
+    table_name: mart_drug_exposures
+    grain_statement: "One row per mapped drug or immunization exposure (drug_exposure_id, drug_concept_id > 0), accounting for 1-to-many OHDSI 'Maps to' resolution from source medications."
+    dual_key_columns:
+      - concept_id_column: drug_concept_id
+        concept_name_column: drug_name
+        domain: Drug
+        description: "Standard RxNorm/CVX drug concept_id paired with concept_name."
+      - concept_id_column: primary_ingredient_concept_id
+        concept_name_column: primary_ingredient_name
+        domain: Drug
+        description: "Deterministic primary RxNorm Ingredient (min_levels_of_separation ASC, ancestor_concept_id ASC) for single-key convenience ONLY; see all_ingredient_concept_ids for multi-ingredient drugs."
+      - concept_id_column: route_concept_id
+        concept_name_column: route_name
+        domain: Drug
+        description: "Standard route concept_id paired with route_name (NULL when unavailable in Synthea CSV)."
+    anti_duplication_warnings:
+      - "CRITICAL COMBINATION-DRUG RULE: Ingredient-level queries MUST use vocab.concept_ancestor on drug_concept_id, `= ANY(all_ingredient_concept_ids)`, or mart_clinical_eras WHERE era_domain = 'Drug' — NEVER filter combination drugs on primary_ingredient_concept_id alone."
+      - "1-to-many 'Maps to' mappings (e.g., RxNorm 235389) emit one drug_exposure_id per standard target concept; use COUNT(DISTINCT person_id) for exposed-patient counts."
+      - "Chronic medications with Synthea STOP IS NULL derive drug_exposure_end_date from DISPENSES * 30 days (clamped to COALESCE(death_date, DATE '2026-12-01'))."
+
+  - schema_name: analytics_mart
+    table_name: mart_procedures
+    grain_statement: "One row per mapped in-scope procedure occurrence (procedure_occurrence_id, procedure_concept_id > 0)."
+    dual_key_columns:
+      - concept_id_column: procedure_concept_id
+        concept_name_column: procedure_name
+        domain: Procedure
+        description: "Standard SNOMED/LOINC procedure concept_id paired with concept_name."
+      - concept_id_column: visit_concept_id
+        concept_name_column: visit_name
+        domain: Visit
+        description: "Linked encounter Visit concept_id paired with visit_name."
+    anti_duplication_warnings:
+      - "Out-of-scope CDT dental procedures (133,474 raw rows) are excluded in M2 staging."
+      - "Use COUNT(DISTINCT person_id) for unique patient procedure rates."
+
+  - schema_name: analytics_mart
+    table_name: mart_observations
+    grain_statement: "One row per mapped observation, clinical note, episode marker, or allergy record (observation_id, observation_concept_id > 0)."
+    dual_key_columns:
+      - concept_id_column: observation_concept_id
+        concept_name_column: observation_name
+        domain: Observation
+        description: "Standard observation concept_id paired with concept_name (Drug-domain allergy substances use 439224 'Allergy to drug' with allergen in value_as_concept_id)."
+      - concept_id_column: value_as_concept_id
+        concept_name_column: value_as_concept_name
+        domain: Observation
+        description: "Categorical observation value or RxNorm drug-allergen concept_id/name."
+      - concept_id_column: unit_concept_id
+        concept_name_column: unit_name
+        domain: Observation
+        description: "Standard UCUM unit concept_id/name when applicable."
+    anti_duplication_warnings:
+      - "Excludes synthetic Synthea DALY/QALY/QOLS rows (retained as concept_id=0 in omop_cdm.observation only)."
+      - "Allergies are safely routed here as observations (with drug allergens in value_as_concept_id) rather than drug_exposure."
+
+  - schema_name: analytics_mart
+    table_name: mart_person_time_monthly
+    grain_statement: "One row per calendar month and demographic stratum (year_month, age_band, gender_concept_id) summarizing active observation_period person-time."
+    dual_key_columns:
+      - concept_id_column: gender_concept_id
+        concept_name_column: gender_name
+        domain: Person
+        description: "Standard OMOP Gender concept_id paired with concept_name."
+    anti_duplication_warnings:
+      - "Stratum-month summary grain; do NOT join directly to patient-level rows on person_id."
+      - "Sum active_person_count or active_person_years across strata within a month for cohort denominators."
+
+  - schema_name: analytics_mart
+    table_name: mart_clinical_eras
+    grain_statement: "One row per longitudinal 30-day persistence era (era_domain, era_id) across Condition ('Condition') and RxNorm Ingredient ('Drug') domains."
+    dual_key_columns:
+      - concept_id_column: era_concept_id
+        concept_name_column: era_name
+        domain: Condition
+        description: "Standard SNOMED Condition era_concept_id paired with era_name when era_domain = 'Condition'."
+      - concept_id_column: era_concept_id
+        concept_name_column: era_name
+        domain: Drug
+        description: "Standard RxNorm Ingredient era_concept_id paired with era_name when era_domain = 'Drug'."
+    anti_duplication_warnings:
+      - "era_id is unique only within era_domain ('Condition' | 'Drug'); always filter or partition by era_domain."
+
+  - schema_name: analytics_mart
+    table_name: mart_active_concepts
+    grain_statement: "One row per active standard concept (concept_id, paired with concept_name) appearing in the cohort directly or as a vocab.concept_ancestor rollup ancestor."
+    dual_key_columns: []
+    anti_duplication_warnings:
+      - "descendant_person_count is already deduplicated across descendant concepts; NEVER sum descendant_person_count across rows."
+      - "Use GIN pg_trgm indexes on concept_name and concept_synonym_names for sub-second M3 grounding."
+
+  - schema_name: analytics_mart
+    table_name: dq_audit_summary
+    grain_statement: "One row per Kahn framework data quality check (check_id) summarizing M2 conformance, completeness, and plausibility."
+    dual_key_columns: []
+    anti_duplication_warnings:
+      - "Metadata audit table; do not join to clinical event tables."
+
+  - schema_name: vocab
+    table_name: concept
+    grain_statement: "One row per OHDSI Athena v5.0 vocabulary concept (concept_id)."
+    dual_key_columns: []
+    anti_duplication_warnings:
+      - "Always filter standard_concept = 'S' AND invalid_reason IS NULL when resolving analytics concept sets."
+
+  - schema_name: vocab
+    table_name: concept_ancestor
+    grain_statement: "One row per (ancestor_concept_id, descendant_concept_id) transitive closure edge in OHDSI hierarchies."
+    dual_key_columns: []
+    anti_duplication_warnings:
+      - "Expand ancestor_concept_id -> descendant_concept_id before joining clinical marts and deduplicate descendants via DISTINCT."
+
+  - schema_name: vocab
+    table_name: concept_relationship
+    grain_statement: "One row per directed relationship edge (concept_id_1, concept_id_2, relationship_id)."
+    dual_key_columns: []
+    anti_duplication_warnings:
+      - "Filter invalid_reason IS NULL; note 1-to-many 'Maps to' relationships can fan out if not deduplicated."
+
+  - schema_name: vocab
+    table_name: concept_synonym
+    grain_statement: "One row per (concept_id, concept_synonym_name) synonym entry."
+    dual_key_columns: []
+    anti_duplication_warnings:
+      - "Multiple synonyms exist per concept_id; aggregate or deduplicate on concept_id before joining."
+
+canonical_kpis:
+  - kpi_id: active_condition_era_period_prevalence_per_1000
+    name: "Monthly Active Condition Era Period Prevalence per 1,000 Active Persons"
+    formula_description: "Distinct persons with an active 30-day Condition era overlapping [month_start_date, month_end_date] divided by active_person_count * 1000."
+    numerator_definition: "COUNT(DISTINCT mce.person_id) from analytics_mart.mart_clinical_eras WHERE era_domain = 'Condition' AND era_start_date <= month_end_date AND era_end_date >= month_start_date"
+    denominator_definition: "SUM(ptm.active_person_count) from analytics_mart.mart_person_time_monthly grouped by year_month"
+    unit_label: "per 1,000 active persons"
+    primary_table: analytics_mart.mart_clinical_eras
+
+  - kpi_id: new_onset_condition_incidence_per_1000_person_years
+    name: "New-Onset Condition Incidence Rate per 1,000 Person-Years"
+    formula_description: "Distinct patients at first qualifying condition_start_date (is_within_observation_period = TRUE, excluding pre-observation prevalent cases via washout window) divided by SUM(active_person_years) * 1000."
+    numerator_definition: "COUNT(DISTINCT person_id) at MIN(condition_start_date) from analytics_mart.mart_conditions WHERE is_within_observation_period = TRUE"
+    denominator_definition: "SUM(ptm.active_person_years) from analytics_mart.mart_person_time_monthly"
+    unit_label: "per 1,000 person-years"
+    primary_table: analytics_mart.mart_conditions
+
+  - kpi_id: inpatient_30d_readmission_rate_pct
+    name: "30-Day Inpatient Readmission Rate (%)"
+    formula_description: "Percentage of inpatient visits (visit_concept_id = 9201) with prior inpatient visit_end_date 1 to 30 days earlier (excluding same-day 0-day transfers)."
+    numerator_definition: "COUNT(*) FILTER (WHERE visit_concept_id = 9201 AND is_30d_readmission)"
+    denominator_definition: "COUNT(*) FILTER (WHERE visit_concept_id = 9201)"
+    unit_label: "percent (%)"
+    primary_table: analytics_mart.mart_encounters
+
+  - kpi_id: drug_era_persistence_days
+    name: "Median Drug Era Persistence Duration (Days)"
+    formula_description: "Median era_duration_days for RxNorm ingredient drug eras (era_domain = 'Drug')."
+    numerator_definition: "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY era_duration_days)"
+    denominator_definition: "All qualifying rows in analytics_mart.mart_clinical_eras WHERE era_domain = 'Drug'"
+    unit_label: "days"
+    primary_table: analytics_mart.mart_clinical_eras
+
+  - kpi_id: latest_measurement_summary
+    name: "Latest Patient Measurement Distribution"
+    formula_description: "Mean/median/IQR of value_as_number restricted to is_latest_per_patient_concept = TRUE."
+    numerator_definition: "value_as_number WHERE is_latest_per_patient_concept = TRUE"
+    denominator_definition: "COUNT(DISTINCT person_id) with non-null numeric measurement"
+    unit_label: "measurement unit (unit_name)"
+    primary_table: analytics_mart.mart_measurements
+
+allowed_join_graph:
+  - left_table: analytics_mart.mart_encounters
+    right_table: analytics_mart.mart_patient_summary
+    join_keys: ["person_id"]
+    cardinality: "many-to-one"
+    join_notes: "Join encounters to patient demographics and observation period metadata."
+  - left_table: analytics_mart.mart_conditions
+    right_table: analytics_mart.mart_patient_summary
+    join_keys: ["person_id"]
+    cardinality: "many-to-one"
+    join_notes: "Join conditions to patient demographics."
+  - left_table: analytics_mart.mart_conditions
+    right_table: analytics_mart.mart_encounters
+    join_keys: ["visit_occurrence_id"]
+    cardinality: "many-to-one"
+    join_notes: "Join conditions to encounter context (care site, LOS, readmission)."
+  - left_table: analytics_mart.mart_measurements
+    right_table: analytics_mart.mart_patient_summary
+    join_keys: ["person_id"]
+    cardinality: "many-to-one"
+    join_notes: "Join measurements to patient demographics."
+  - left_table: analytics_mart.mart_drug_exposures
+    right_table: analytics_mart.mart_patient_summary
+    join_keys: ["person_id"]
+    cardinality: "many-to-one"
+    join_notes: "Join drug exposures to patient demographics."
+  - left_table: analytics_mart.mart_procedures
+    right_table: analytics_mart.mart_patient_summary
+    join_keys: ["person_id"]
+    cardinality: "many-to-one"
+    join_notes: "Join procedures to patient demographics."
+  - left_table: analytics_mart.mart_observations
+    right_table: analytics_mart.mart_patient_summary
+    join_keys: ["person_id"]
+    cardinality: "many-to-one"
+    join_notes: "Join observations to patient demographics."
+  - left_table: analytics_mart.mart_clinical_eras
+    right_table: analytics_mart.mart_patient_summary
+    join_keys: ["person_id"]
+    cardinality: "many-to-one"
+    join_notes: "Join clinical eras to patient demographics."
+  - left_table: analytics_mart.mart_conditions
+    right_table: vocab.concept_ancestor
+    join_keys: ["condition_concept_id = descendant_concept_id"]
+    cardinality: "many-to-many"
+    join_notes: "Expand hierarchical SNOMED condition concept sets via ancestor_concept_id."
+  - left_table: analytics_mart.mart_drug_exposures
+    right_table: vocab.concept_ancestor
+    join_keys: ["drug_concept_id = descendant_concept_id"]
+    cardinality: "many-to-many"
+    join_notes: "Expand RxNorm/ATC drug class or multi-ingredient concept sets via ancestor_concept_id."
+  - left_table: analytics_mart.mart_measurements
+    right_table: vocab.concept_ancestor
+    join_keys: ["measurement_concept_id = descendant_concept_id"]
+    cardinality: "many-to-many"
+    join_notes: "Expand LOINC/SNOMED measurement panels and class hierarchies via ancestor_concept_id."
+  - left_table: analytics_mart.mart_procedures
+    right_table: vocab.concept_ancestor
+    join_keys: ["procedure_concept_id = descendant_concept_id"]
+    cardinality: "many-to-many"
+    join_notes: "Expand hierarchical SNOMED procedure concept sets via ancestor_concept_id."
+  - left_table: analytics_mart.mart_observations
+    right_table: vocab.concept_ancestor
+    join_keys: ["observation_concept_id = descendant_concept_id"]
+    cardinality: "many-to-many"
+    join_notes: "Expand hierarchical observation/allergy concept sets via ancestor_concept_id."
+  - left_table: analytics_mart.mart_active_concepts
+    right_table: vocab.concept_ancestor
+    join_keys: ["concept_id = ancestor_concept_id"]
+    cardinality: "one-to-many"
+    join_notes: "Traverse downward from active cohort concept to descendant standard concepts."
+  - left_table: vocab.concept_ancestor
+    right_table: vocab.concept
+    join_keys: ["descendant_concept_id = concept_id"]
+    cardinality: "many-to-one"
+    join_notes: "Resolve descendant concept metadata and standard_concept status."
+
+synthea_coverage_boundaries:
+  - domain: Procedure
+    coverage_summary: "Covers SNOMED-CT clinical procedures and LOINC procedure-domain items."
+    known_gaps:
+      - "133,474 out-of-scope CDT dental procedure rows are excluded in M2 staging."
+      - "CPT4 procedures are absent because CPT4 is excluded from the scoped Athena bundle."
+  - domain: Observation
+    coverage_summary: "Covers LOINC social/screening observations, allergies (including drug allergies mapped to 439224 'Allergy to drug' + RxNorm value_as_concept_id), Episode markers (e.g., Remission), and Note-domain LOINC rows."
+    known_gaps:
+      - "41,960 Synthea careplans rows are excluded from OMOP CDM."
+      - "322,848 synthetic DALY/QALY/QOLS rows plus remaining unmapped LOINC rows remain concept_id=0 in omop_cdm.observation and are excluded from mart_observations."
+  - domain: Measurement
+    coverage_summary: "Covers LOINC/SNOMED numeric vitals and lab panels with UCUM unit resolution ('U/L' normalized to '[iU]/L')."
+    known_gaps:
+      - "omop_cdm.measurement reports 0.0% unmapped because unmapped LOINC rows default into omop_cdm.observation."
+      - "Synthea CSVs omit numeric reference ranges (range_low/range_high), so abnormal_range_flag defaults to UNKNOWN."
+      - "Synthetic unit annotations (kU/L, [pH], {INR}, {score}, {nominal}, mL/min/{1.73_m2}) preserve unit_source_value in omop_cdm while unit_concept_id is NULL."
+  - domain: Drug
+    coverage_summary: "Covers RxNorm medications and CVX immunizations with 1-to-many Maps-to resolution, chronic-med DISPENSES*30 end-date derivation when STOP IS NULL, and all_ingredient_concept_ids multi-ingredient coverage."
+    known_gaps:
+      - "Synthea CSVs do not populate administration route or dose_era."
+      - "Combination drugs require vocab.concept_ancestor, = ANY(all_ingredient_concept_ids), or mart_clinical_eras (era_domain='Drug') rather than primary_ingredient_concept_id alone."
+  - domain: Condition
+    coverage_summary: "Covers SNOMED-CT and ICD10CM conditions routed via OHDSI domain_id."
+    known_gaps:
+      - "C2 condition_occurrence denominator (~210K) differs from M1 raw synthea_raw.conditions (482,747) because ~272K non-Condition SNOMED findings route to observation, procedure, or measurement per OHDSI domain_id."
+      - "14 distinct in-scope Condition codes (3,454 rows) lack standard Maps-to targets and remain concept_id=0 in omop_cdm only."
+  - domain: Device
+    coverage_summary: "Covers SNOMED physical-object medical devices in omop_cdm.device_exposure (not materialized as a separate analytics_mart table in M2)."
+    known_gaps:
+      - "3 unmapped SNOMED physical-object codes (1,469 rows, 6.86%) remain device_concept_id=0 in omop_cdm.device_exposure."
+  - domain: Person
+    coverage_summary: "Covers all 11,804 Synthea Massachusetts Tier-2 patients (10,000 living + 1,804 deceased) with 100% observation_period coverage (ETL-Synthea end-at-last-event convention clamped to COALESCE(death_date, DATE '2026-12-01'))."
+    known_gaps:
+      - "Patients with RACE='other' map to race_concept_id=NULL in mart_patient_summary (race_concept_id=0 in omop_cdm)."

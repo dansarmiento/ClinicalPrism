@@ -1,0 +1,114 @@
+{
+  "generated_at": "2026-12-02T05:15:04.386277+00:00",
+  "database": "clinicalprism",
+  "checks": [
+    {
+      "check_name": "vocab_concept_ancestor_to_omop_measurement",
+      "executed_as_role": "clinicalprism_ablation1_ro",
+      "node_types": [
+        "Bitmap Heap Scan",
+        "Index Only Scan",
+        "Bitmap Index Scan"
+      ],
+      "index_names": [
+        "idx_concept_ancestor_anc_sep_desc",
+        "idx_measurement_concept_date_person"
+      ],
+      "expected_indexes": [
+        "idx_concept_ancestor_anc_sep_desc",
+        "idx_measurement_concept_date_person"
+      ],
+      "matched_expected_indexes": true,
+      "seq_scan_relations": [],
+      "forbidden_seq_scan_relations": [
+        "measurement",
+        "concept_ancestor"
+      ],
+      "has_forbidden_seq_scan": false,
+      "has_index_scan": true,
+      "execution_time_ms": 2.761,
+      "row_count_returned": 879,
+      "ancestor_concept_id": 4250175,
+      "matched_descendant_count": 2
+    },
+    {
+      "check_name": "mart_measurements_concept_date_person",
+      "executed_as_role": "clinicalprism_ro",
+      "node_types": [
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan"
+      ],
+      "index_names": [
+        "idx_mart_measurements_concept_date_person"
+      ],
+      "expected_indexes": [
+        "idx_mart_measurements_concept_date_person"
+      ],
+      "matched_expected_indexes": true,
+      "seq_scan_relations": [],
+      "forbidden_seq_scan_relations": [
+        "mart_measurements"
+      ],
+      "has_forbidden_seq_scan": false,
+      "has_index_scan": true,
+      "execution_time_ms": 2.967,
+      "row_count_returned": 879,
+      "ancestor_concept_id": null,
+      "matched_descendant_count": null
+    },
+    {
+      "check_name": "mart_active_concepts_name_pg_trgm",
+      "executed_as_role": "clinicalprism_ro",
+      "node_types": [
+        "Limit",
+        "Sort",
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan"
+      ],
+      "index_names": [
+        "idx_mart_active_concepts_name_trgm"
+      ],
+      "expected_indexes": [
+        "idx_mart_active_concepts_name_trgm"
+      ],
+      "matched_expected_indexes": true,
+      "seq_scan_relations": [],
+      "forbidden_seq_scan_relations": [
+        "mart_active_concepts"
+      ],
+      "has_forbidden_seq_scan": false,
+      "has_index_scan": true,
+      "execution_time_ms": 0.964,
+      "row_count_returned": 13,
+      "ancestor_concept_id": null,
+      "matched_descendant_count": null
+    },
+    {
+      "check_name": "mart_active_concepts_synonym_pg_trgm",
+      "executed_as_role": "clinicalprism_ro",
+      "node_types": [
+        "Limit",
+        "Sort",
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan"
+      ],
+      "index_names": [
+        "idx_mart_active_concepts_synonym_trgm"
+      ],
+      "expected_indexes": [
+        "idx_mart_active_concepts_synonym_trgm"
+      ],
+      "matched_expected_indexes": true,
+      "seq_scan_relations": [],
+      "forbidden_seq_scan_relations": [
+        "mart_active_concepts"
+      ],
+      "has_forbidden_seq_scan": false,
+      "has_index_scan": true,
+      "execution_time_ms": 6.422,
+      "row_count_returned": 10,
+      "ancestor_concept_id": null,
+      "matched_descendant_count": null
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+name: clinicalprism_omop
+version: "1.0.0"
+config-version: 2
+
+profile: clinicalprism
+
+model-paths: ["models"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+vars:
+  as_of_date: "2026-12-01"
+
+models:
+  clinicalprism_omop:
+    staging:
+      +materialized: ephemeral
+    omop_cdm:
+      +materialized: table
+      +schema: omop_cdm
+    analytics_mart:
+      +materialized: table
+      +schema: analytics_mart

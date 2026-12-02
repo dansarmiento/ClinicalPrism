@@ -1,0 +1,30 @@
+version: 2
+
+sources:
+  - name: synthea_raw
+    schema: synthea_raw
+    tables:
+      - name: patients
+      - name: organizations
+      - name: providers
+      - name: payers
+      - name: payer_transitions
+      - name: encounters
+      - name: conditions
+      - name: medications
+      - name: observations
+      - name: procedures
+      - name: immunizations
+      - name: allergies
+      - name: devices
+      - name: careplans
+
+  - name: vocab
+    schema: vocab
+    tables:
+      - name: concept
+      - name: concept_relationship
+      - name: concept_ancestor
+      - name: concept_synonym
+      - name: vocabulary
+      - name: drug_strength

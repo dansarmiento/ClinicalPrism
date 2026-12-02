@@ -1,0 +1,150 @@
+version: 2
+
+models:
+  - name: mart_patient_summary
+    columns:
+      - name: person_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: gender_concept_id
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+      - name: gender_name
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+      - name: age_band
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+          - accepted_values:
+              arguments:
+                values: ["0-17", "18-34", "35-49", "50-64", "65-74", "75+"]
+              config:
+                severity: error
+
+  - name: mart_encounters
+    columns:
+      - name: visit_occurrence_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: age_band_at_visit
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["0-17", "18-34", "35-49", "50-64", "65-74", "75+"]
+              config:
+                severity: error
+
+  - name: mart_conditions
+    columns:
+      - name: condition_occurrence_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+
+  - name: mart_measurements
+    columns:
+      - name: measurement_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: abnormal_range_flag
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["LOW", "HIGH", "NORMAL", "UNKNOWN"]
+              config:
+                severity: error
+
+  - name: mart_drug_exposures
+    columns:
+      - name: drug_exposure_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+
+  - name: mart_procedures
+    columns:
+      - name: procedure_occurrence_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+
+  - name: mart_observations
+    columns:
+      - name: observation_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+
+  - name: mart_person_time_monthly
+    columns:
+      - name: age_band
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["0-17", "18-34", "35-49", "50-64", "65-74", "75+"]
+              config:
+                severity: error
+
+  - name: mart_active_concepts
+    columns:
+      - name: concept_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error
+      - name: concept_name
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+
+  - name: dq_audit_summary
+    columns:
+      - name: check_id
+        data_tests:
+          - unique:
+              config:
+                severity: error
+          - not_null:
+              config:
+                severity: error

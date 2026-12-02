@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0.0",
-  "audit_id": "dq-audit-m2-0640ab71f4ba",
-  "executed_at": "2026-12-02T05:27:42.701977Z",
-  "manifest_id": "env-manifest-m2-4d00b2f17f9e",
+  "audit_id": "dq-audit-m2-311e03accd6a",
+  "executed_at": "2026-12-02T07:41:51.178638Z",
+  "manifest_id": "env-manifest-m2-fe1d49f51391",
   "overall_status": "WARN",
   "kahn_checks": [
     {

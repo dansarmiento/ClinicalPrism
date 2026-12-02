@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0.0",
+  "manifest_id": "env-manifest-m1-24af2ce05eb9",
+  "created_at": "2026-12-02T03:26:43.083535Z",
+  "git_sha": "bc543e561aac158b9d7f1775a1a48d4a5f436aed",
+  "python_version": "3.12.16",
+  "postgres_major_version": 18,
+  "dbt_version": "unconfigured",
+  "synthea_version": "3.3.0",
+  "synthea_seed": 42,
+  "synthea_geography": "Massachusetts",
+  "cohort_tier_size": 10000,
+  "omop_cdm_version": "5.4",
+  "omop_vocab_release": "v5.0 29-AUG-26",
+  "postgres_index_inventory_hash": "3c004ad8d36732dfc0f64cdcc916a9a7e7904677fe155994420bdd88f87f4c8a",
+  "llm_provider": "unconfigured",
+  "llm_model_id": "unconfigured",
+  "read_only_role": "clinicalprism_ro",
+  "allowed_schemas": [
+    "analytics_mart",
+    "vocab"
+  ],
+  "isolated_schemas": [
+    "synthea_raw",
+    "vocab",
+    "omop_cdm",
+    "analytics_mart"
+  ]
+}

@@ -1,8 +1,11 @@
-# Milestone M3 Verification Receipt — DRAFT (PENDING CLEAN-TREE `C1`/`C2` FREEZE)
+# Milestone M3 Verification Receipt — PASSED
 
 - **Milestone ID**: `M3` — *Clinical Concept Resolution Engine (`engine/terminology/`)*
-- **Status**: **DRAFT — PENDING CLEAN-TREE `C1`/`C2` FREEZE** (All adversarial audit remediations verified; `clinicalprism-dbt update-manifest` / `emit-dq` and Git commit intentionally deferred until post-verification freeze)
-- **Timestamp**: `2026-12-02T07:15:00Z`
+- **Status**: **PASSED** (Clean-tree `C1` manifest frozen on Commit #1; all 164/164 offline + live PostgreSQL 18 tests green)
+- **Timestamp**: `2026-12-02T07:24:58Z`
+- **M3 Code Freeze Commit #1**: `910fc5a498d3bcc227be715072d5193d165afae0` (`910fc5a`)
+- **Frozen `C1` (`manifests/environment_manifest.json`)**: `manifest_id = env-manifest-m2-fe1d49f51391`, `git_sha = 910fc5a498d3bcc227be715072d5193d165afae0`, `postgres_index_inventory_hash = ae350a3e1526b18bb438b461d7d1012364169b65b85d672d3da36c145bbb451c`
+- **Frozen `C2` (`manifests/dq_audit_summary.json`)**: `dq-audit-m2-0640ab71f4ba` (`overall_status = WARN`) — intentionally unchanged and in verified live parity with `analytics_mart.dq_audit_summary` because M3 made zero changes to `data_platform/dbt_omop/`, `omop_cdm`, or `analytics_mart`.
 - **Database**: `clinicalprism` on `PostgreSQL 18.7 (Homebrew)` with `pgvector 0.8.7` & `pg_trgm 1.6` (`WITH SCHEMA vocab`)
 - **Pinned Embedding Model**: `cambridgeltl/SapBERT-from-PubMedBERT-fulltext` @ `090663c3ae57bf35ffe4d0d468a2a88d03051a4d` (`model.safetensors`, `outputs.last_hidden_state[:, 0]`, 768-dim L2-normalized, clean canonical `concept_name` inputs, Apple Silicon `mps`, `local_files_only=True` default at runtime)
 - **Python / uv**: `Python 3.12.16` / `uv` (`uv sync --locked`)
@@ -87,13 +90,12 @@ Executed strictly under `clinicalprism_ro` against **actual production SQL build
 
 ---
 
-## 5. Verification Gates Summary (Post-Audit Remediation)
+## 5. Final Verification Gates Summary (M3 Freeze)
 
-- **M3 Offline Unit Tests**: `tests/terminology/test_terminology_unit.py` (`19` collected tests passing, 100% offline/hermetic).
-- **Total Repo Offline Tests**: `uv run pytest -v` (`145` passed across M0–M3; `19` live PG tests deselected).
-- **M3 Live PG18 + SapBERT Integration Tests**: `uv run pytest -v -m postgres tests/terminology/test_postgres_m3_integration.py` (`8` passed).
-- **Import Boundaries**: `uv run lint-imports` (`Contracts: 10 kept, 0 broken.`).
-- **Lint & Format**: `uv run ruff check .` and `uv run ruff format --check .` passed.
+- **Lint & Format**: `uv run ruff check .` (pass), `uv run ruff format --check .` (pass).
+- **Import Boundaries**: `uv run lint-imports` (`10 kept, 0 broken`).
+- **Offline Suite**: `uv run pytest -v` (`145 passed, 19 deselected` — `19` M3 offline unit tests in `tests/terminology/test_terminology_unit.py` + `126` M0–M2 offline tests).
+- **Live PostgreSQL 18 Suite**: `uv run pytest -v -m postgres` (`19 passed, 145 deselected in 25.22s` — `6` M1 + `5` M2 + `8` M3).
+- **Combined Milestone Total**: **164 / 164 tests green** (`0` failures, `0` skips).
+- **Manifest Freeze Parity**: `C1` (`manifests/environment_manifest.json`) updated cleanly against Commit #1 (`910fc5a`) capturing the 9 new `vocab.concept_embeddings` indexes (`postgres_index_inventory_hash = ae350a3e1526b18bb438b461d7d1012364169b65b85d672d3da36c145bbb451c`); `C2` (`manifests/dq_audit_summary.json`, `dq-audit-m2-0640ab71f4ba`, `overall_status = WARN`) intentionally unchanged and in verified live parity with `analytics_mart.dq_audit_summary` because M3 made zero changes to `data_platform/dbt_omop/`, `omop_cdm`, or `analytics_mart`.
 - **Untouched Fences**: `engine/contracts/`, `manifests/postgres_readonly_role.sql`, `manifests/semantic_metadata_catalog.yaml`, `data_platform/`, `eval_lab/holdout/`.
-
-*(Pending clean Git commit followed by `uv run clinicalprism-dbt update-manifest`, `uv run clinicalprism-dbt emit-dq`, and full cross-milestone `uv run pytest -v -m postgres` regression.)*

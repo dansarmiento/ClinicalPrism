@@ -96,7 +96,20 @@ def test_pg18_four_schemas_extensions_temp_and_default_acls() -> None:
     assert summary.default_acl_count >= 3
     assert summary.table_counts_by_schema["omop_cdm"] == 29
     assert summary.table_counts_by_schema["synthea_raw"] == 18
-    assert summary.table_counts_by_schema["vocab"] == 10
+    with _connect_role(db_config.ro_role, db_config) as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM information_schema.tables
+                WHERE table_schema = 'vocab'
+                  AND table_name = 'concept_embeddings'
+            )
+            """
+        )
+        has_concept_embeddings = bool(cur.fetchone()[0])
+    expected_vocab_tables = 11 if has_concept_embeddings else 10
+    assert summary.table_counts_by_schema["vocab"] == expected_vocab_tables
     assert summary.table_counts_by_schema["analytics_mart"] in {0, 11}
 
     with _connect_role(db_config.admin_role, db_config) as conn, conn.cursor() as cur:

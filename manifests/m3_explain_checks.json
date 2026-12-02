@@ -1,0 +1,335 @@
+{
+  "generated_at": "2026-12-02T07:08:50.379065+00:00",
+  "executed_role": "clinicalprism_ro",
+  "planner_hints_used": false,
+  "production_sql_verified": true,
+  "model_id": "cambridgeltl/SapBERT-from-PubMedBERT-fulltext",
+  "model_revision": "090663c3ae57bf35ffe4d0d468a2a88d03051a4d",
+  "pooling_method": "cls_last_hidden_state",
+  "embedding_dim": 768,
+  "all_checks_passed": true,
+  "checks": [
+    {
+      "check_name": "hnsw_condition_partial",
+      "executed_role": "clinicalprism_ro",
+      "query_sample": "type 2 diabetes mellitus",
+      "execution_time_ms": 2.848,
+      "planning_time_ms": 2.727,
+      "actual_rows": 30,
+      "node_types": [
+        "Limit",
+        "Limit",
+        "Index Scan",
+        "Sort",
+        "CTE Scan"
+      ],
+      "index_names": [
+        "idx_concept_embeddings_hnsw_condition"
+      ],
+      "seq_scan_relations": [],
+      "expected_indexes": [
+        "idx_concept_embeddings_hnsw_condition"
+      ],
+      "has_index_scan": true,
+      "has_forbidden_seq_scan": false,
+      "matched_expected_indexes": true,
+      "within_timeout_budget": true
+    },
+    {
+      "check_name": "hnsw_drug_partial",
+      "executed_role": "clinicalprism_ro",
+      "query_sample": "HMG CoA reductase inhibitors",
+      "execution_time_ms": 3.005,
+      "planning_time_ms": 0.29,
+      "actual_rows": 30,
+      "node_types": [
+        "Limit",
+        "Limit",
+        "Index Scan",
+        "Sort",
+        "CTE Scan"
+      ],
+      "index_names": [
+        "idx_concept_embeddings_hnsw_drug"
+      ],
+      "seq_scan_relations": [],
+      "expected_indexes": [
+        "idx_concept_embeddings_hnsw_drug"
+      ],
+      "has_index_scan": true,
+      "has_forbidden_seq_scan": false,
+      "matched_expected_indexes": true,
+      "within_timeout_budget": true
+    },
+    {
+      "check_name": "hnsw_measurement_partial",
+      "executed_role": "clinicalprism_ro",
+      "query_sample": "hemoglobin A1c",
+      "execution_time_ms": 2.741,
+      "planning_time_ms": 0.193,
+      "actual_rows": 30,
+      "node_types": [
+        "Limit",
+        "Limit",
+        "Index Scan",
+        "Sort",
+        "CTE Scan"
+      ],
+      "index_names": [
+        "idx_concept_embeddings_hnsw_measurement"
+      ],
+      "seq_scan_relations": [],
+      "expected_indexes": [
+        "idx_concept_embeddings_hnsw_measurement"
+      ],
+      "has_index_scan": true,
+      "has_forbidden_seq_scan": false,
+      "matched_expected_indexes": true,
+      "within_timeout_budget": true
+    },
+    {
+      "check_name": "hnsw_procedure_partial",
+      "executed_role": "clinicalprism_ro",
+      "query_sample": "colonoscopy",
+      "execution_time_ms": 2.862,
+      "planning_time_ms": 0.209,
+      "actual_rows": 30,
+      "node_types": [
+        "Limit",
+        "Limit",
+        "Index Scan",
+        "Sort",
+        "CTE Scan"
+      ],
+      "index_names": [
+        "idx_concept_embeddings_hnsw_procedure"
+      ],
+      "seq_scan_relations": [],
+      "expected_indexes": [
+        "idx_concept_embeddings_hnsw_procedure"
+      ],
+      "has_index_scan": true,
+      "has_forbidden_seq_scan": false,
+      "matched_expected_indexes": true,
+      "within_timeout_budget": true
+    },
+    {
+      "check_name": "hnsw_observation_partial",
+      "executed_role": "clinicalprism_ro",
+      "query_sample": "tobacco smoking status",
+      "execution_time_ms": 2.007,
+      "planning_time_ms": 0.2,
+      "actual_rows": 30,
+      "node_types": [
+        "Limit",
+        "Limit",
+        "Index Scan",
+        "Sort",
+        "CTE Scan"
+      ],
+      "index_names": [
+        "idx_concept_embeddings_hnsw_observation"
+      ],
+      "seq_scan_relations": [],
+      "expected_indexes": [
+        "idx_concept_embeddings_hnsw_observation"
+      ],
+      "has_index_scan": true,
+      "has_forbidden_seq_scan": false,
+      "matched_expected_indexes": true,
+      "within_timeout_budget": true
+    },
+    {
+      "check_name": "hnsw_all_clinical",
+      "executed_role": "clinicalprism_ro",
+      "query_sample": "essential hypertension",
+      "execution_time_ms": 5.576,
+      "planning_time_ms": 0.244,
+      "actual_rows": 30,
+      "node_types": [
+        "Limit",
+        "Limit",
+        "Index Scan",
+        "Sort",
+        "CTE Scan"
+      ],
+      "index_names": [
+        "idx_concept_embeddings_hnsw_all"
+      ],
+      "seq_scan_relations": [],
+      "expected_indexes": [
+        "idx_concept_embeddings_hnsw_all"
+      ],
+      "has_index_scan": true,
+      "has_forbidden_seq_scan": false,
+      "matched_expected_indexes": true,
+      "within_timeout_budget": true
+    },
+    {
+      "check_name": "tier1_lexical_condition_production",
+      "executed_role": "clinicalprism_ro",
+      "query_sample": "heart attack",
+      "execution_time_ms": 2.33,
+      "planning_time_ms": 4.984,
+      "actual_rows": 5,
+      "node_types": [
+        "Limit",
+        "Sort",
+        "Unique",
+        "Sort",
+        "Append",
+        "Nested Loop",
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan",
+        "Index Scan",
+        "Subquery Scan",
+        "Nested Loop",
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan",
+        "Index Scan"
+      ],
+      "index_names": [
+        "idx_mart_active_concepts_name_trgm",
+        "idx_concept_concept_id",
+        "idx_mart_active_concepts_synonym_trgm",
+        "idx_concept_concept_id"
+      ],
+      "seq_scan_relations": [],
+      "expected_indexes": [
+        "idx_mart_active_concepts_name_trgm",
+        "idx_mart_active_concepts_synonym_trgm"
+      ],
+      "has_index_scan": true,
+      "has_forbidden_seq_scan": false,
+      "matched_expected_indexes": true,
+      "within_timeout_budget": true
+    },
+    {
+      "check_name": "tier1_lexical_drug_production",
+      "executed_role": "clinicalprism_ro",
+      "query_sample": "HMG CoA reductase inhibitors",
+      "execution_time_ms": 2.165,
+      "planning_time_ms": 9.55,
+      "actual_rows": 14,
+      "node_types": [
+        "Limit",
+        "Sort",
+        "Unique",
+        "Sort",
+        "Append",
+        "Nested Loop",
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan",
+        "Index Scan",
+        "Subquery Scan",
+        "Nested Loop",
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan",
+        "Index Scan",
+        "Subquery Scan",
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan",
+        "Subquery Scan",
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan"
+      ],
+      "index_names": [
+        "idx_mart_active_concepts_name_trgm",
+        "idx_concept_concept_id",
+        "idx_mart_active_concepts_synonym_trgm",
+        "idx_concept_concept_id",
+        "idx_concept_embeddings_atc_name_trgm",
+        "idx_concept_embeddings_atc_synonym_trgm"
+      ],
+      "seq_scan_relations": [],
+      "expected_indexes": [
+        "idx_mart_active_concepts_name_trgm",
+        "idx_mart_active_concepts_synonym_trgm",
+        "idx_concept_embeddings_atc_name_trgm",
+        "idx_concept_embeddings_atc_synonym_trgm"
+      ],
+      "has_index_scan": true,
+      "has_forbidden_seq_scan": false,
+      "matched_expected_indexes": true,
+      "within_timeout_budget": true
+    },
+    {
+      "check_name": "tier2_athena_zero_cohort_production",
+      "executed_role": "clinicalprism_ro",
+      "query_sample": "Ebola virus disease",
+      "execution_time_ms": 1228.515,
+      "planning_time_ms": 2.408,
+      "actual_rows": 25,
+      "node_types": [
+        "Limit",
+        "Sort",
+        "Unique",
+        "Sort",
+        "Append",
+        "Limit",
+        "Sort",
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan",
+        "Limit",
+        "Sort",
+        "Nested Loop",
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan",
+        "Index Scan"
+      ],
+      "index_names": [
+        "idx_concept_name_trgm",
+        "idx_concept_synonym_name_trgm",
+        "idx_concept_concept_id"
+      ],
+      "seq_scan_relations": [],
+      "expected_indexes": [
+        "idx_concept_name_trgm",
+        "idx_concept_synonym_name_trgm"
+      ],
+      "has_index_scan": true,
+      "has_forbidden_seq_scan": false,
+      "matched_expected_indexes": true,
+      "within_timeout_budget": true
+    },
+    {
+      "check_name": "tier2_athena_abstain_production",
+      "executed_role": "clinicalprism_ro",
+      "query_sample": "best pizza in Boston",
+      "execution_time_ms": 574.111,
+      "planning_time_ms": 1.621,
+      "actual_rows": 0,
+      "node_types": [
+        "Limit",
+        "Sort",
+        "Unique",
+        "Sort",
+        "Append",
+        "Limit",
+        "Sort",
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan",
+        "Limit",
+        "Sort",
+        "Nested Loop",
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan",
+        "Index Scan"
+      ],
+      "index_names": [
+        "idx_concept_name_trgm",
+        "idx_concept_synonym_name_trgm",
+        "idx_concept_concept_id"
+      ],
+      "seq_scan_relations": [],
+      "expected_indexes": [
+        "idx_concept_name_trgm",
+        "idx_concept_synonym_name_trgm"
+      ],
+      "has_index_scan": true,
+      "has_forbidden_seq_scan": false,
+      "matched_expected_indexes": true,
+      "within_timeout_budget": true
+    }
+  ]
+}

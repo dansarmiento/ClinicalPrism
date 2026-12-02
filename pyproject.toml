@@ -8,14 +8,19 @@ version = "0.1.0"
 description = "Headless-first clinical analytics and OMOP cohort intelligence platform."
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "pydantic>=2.10,<3",
+    "pgvector>=0.3.6,<1",
     "psycopg[binary]>=3.2,<4",
+    "pydantic>=2.10,<3",
     "pyyaml>=6.0,<7",
+    "safetensors>=0.4,<1",
+    "torch>=2.5,<3",
+    "transformers>=4.46,<5",
 ]
 
 [project.scripts]
 clinicalprism-ingest = "data_platform.ingest.cli:main"
 clinicalprism-dbt = "data_platform.dbt_omop.cli:main"
+clinicalprism-terminology = "engine.terminology.cli:main"
 
 [dependency-groups]
 dbt = [

@@ -19,6 +19,7 @@ from engine.contracts import (
     SQLFailureBucket,
     SQLSafetyExecutionReceipt,
     StageTelemetryEntry,
+    StatisticalComputeResult,
     StrictContractModel,
     StrictFiniteFloat,
     TemporalGranularity,
@@ -57,7 +58,9 @@ class PlanMode(StrEnum):
     DRUG_PERSISTENCE = "DRUG_PERSISTENCE"
     PROCEDURE_SUMMARY = "PROCEDURE_SUMMARY"
     COMPARE_ARMS_EXTRACT = "COMPARE_ARMS_EXTRACT"
+    CATEGORICAL_CONTINGENCY_EXTRACT = "CATEGORICAL_CONTINGENCY_EXTRACT"
     SURVIVAL_EXTRACT = "SURVIVAL_EXTRACT"
+    TREATMENT_PATHWAY_EXTRACT = "TREATMENT_PATHWAY_EXTRACT"
     PATIENT_LEVEL_EXTRACT = "PATIENT_LEVEL_EXTRACT"
     CUSTOM_LLM = "CUSTOM_LLM"
 
@@ -240,6 +243,7 @@ class OrchestratorTurnResult(StrictContractModel):
     concept_sets: tuple[ConceptSetContract, ...] = ()
     sql_receipts: tuple[SQLSafetyExecutionReceipt, ...] = ()
     tabular_result: TabularResultSet | None = None
+    statistical_results: tuple[StatisticalComputeResult, ...] = ()
     stage_waterfall: tuple[StageTelemetryEntry, ...] = ()
     dq_caveat_refs: tuple[str, ...] = ()
     total_latency_ms: StrictFiniteFloat = Field(ge=0.0)

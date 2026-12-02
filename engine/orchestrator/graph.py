@@ -7,6 +7,11 @@ import uuid
 from collections.abc import Sequence
 from pathlib import Path
 
+from engine.analytics import (
+    AnalyticsFamily,
+    StatisticalComputeRequest,
+    compute_statistical_results,
+)
 from engine.contracts import (
     CohortSanityStatus,
     ConceptSetContract,
@@ -15,7 +20,9 @@ from engine.contracts import (
     OMOPDomain,
     ResponseStatus,
     SemanticMetadataCatalog,
+    SessionCohortState,
     StageTelemetryEntry,
+    StatisticalComputeResult,
 )
 from engine.orchestrator.config import OrchestratorConfig, SQLGenerationMode
 from engine.orchestrator.llm import OrchestratorLLMClient
@@ -41,10 +48,14 @@ from engine.orchestrator.sql_planner import (
     refine_sql_deterministically,
 )
 from engine.orchestrator.types import (
+    AnalyticalQueryPlan,
+    AnalyticalTier,
     AttemptDiagnostic,
     ConversationalOperation,
     OrchestratorTurnRequest,
     OrchestratorTurnResult,
+    PlanMode,
+    TabularResultSet,
 )
 from engine.orchestrator.visit_grounder import ground_visit_phrase
 from engine.terminology import ConceptResolver, TerminologyConfig, load_environment_manifest
@@ -77,6 +88,125 @@ def _select_relevant_dq_caveat_refs(
         if cav.severity == DQStatus.WARN and cav.domain in active_domains:
             refs.append(cav.caveat_id)
     return tuple(dict.fromkeys(refs))
+
+
+def _dispatch_stage5b_analytics(
+    *,
+    query_plan: AnalyticalQueryPlan,
+    cohort_state: SessionCohortState,
+    tabular_result: TabularResultSet,
+    query_hash: str,
+) -> tuple[StatisticalComputeResult, ...]:
+    """Adapt Stage 5 TabularResultSet + AnalyticalQueryPlan into engine/analytics C7 outputs."""
+    cols_lower = {c.casefold(): c for c in tabular_result.column_names}
+    mode = query_plan.plan_mode
+    expected_groups = tuple(arm.label for arm in cohort_state.comparison_arms)
+
+    if mode == PlanMode.TREATMENT_PATHWAY_EXTRACT:
+        req = StatisticalComputeRequest(
+            family=AnalyticsFamily.TREATMENT_PATHWAY,
+            query_hash=query_hash,
+            column_names=tabular_result.column_names,
+            rows=tabular_result.rows,
+        )
+        return compute_statistical_results(req)
+
+    if mode == PlanMode.SURVIVAL_EXTRACT:
+        req = StatisticalComputeRequest(
+            family=AnalyticsFamily.SURVIVAL_ANALYSIS,
+            query_hash=query_hash,
+            column_names=tabular_result.column_names,
+            rows=tabular_result.rows,
+            expected_groups=expected_groups,
+        )
+        return compute_statistical_results(req)
+
+    if mode == PlanMode.CATEGORICAL_CONTINGENCY_EXTRACT:
+        req = StatisticalComputeRequest(
+            family=AnalyticsFamily.CATEGORICAL_ASSOCIATION,
+            query_hash=query_hash,
+            column_names=tabular_result.column_names,
+            rows=tabular_result.rows,
+            expected_groups=expected_groups,
+        )
+        return compute_statistical_results(req)
+
+    if mode == PlanMode.TEMPORAL_TREND:
+        req = StatisticalComputeRequest(
+            family=AnalyticsFamily.TIME_SERIES_TREND_ANOMALY,
+            query_hash=query_hash,
+            column_names=tabular_result.column_names,
+            rows=tabular_result.rows,
+        )
+        return compute_statistical_results(req)
+
+    if mode == PlanMode.COMPARE_ARMS_EXTRACT:
+        group_col = cols_lower.get("arm_label") or cols_lower.get("arm_id")
+        if "value_as_number" in cols_lower:
+            val_col = cols_lower["value_as_number"]
+        elif "age_years" in cols_lower:
+            val_col = cols_lower["age_years"]
+        elif "observation_days" in cols_lower:
+            val_col = cols_lower["observation_days"]
+        else:
+            val_col = None
+        if group_col is not None and val_col is not None:
+            req = StatisticalComputeRequest(
+                family=AnalyticsFamily.GROUP_COMPARISON,
+                query_hash=query_hash,
+                column_names=tabular_result.column_names,
+                rows=tabular_result.rows,
+                group_column=group_col,
+                value_column=val_col,
+                expected_groups=expected_groups,
+            )
+            return compute_statistical_results(req)
+        if group_col is not None and ("outcome_label" in cols_lower or "is_deceased" in cols_lower):
+            out_col = cols_lower.get("outcome_label") or cols_lower.get("is_deceased")
+            req = StatisticalComputeRequest(
+                family=AnalyticsFamily.CATEGORICAL_ASSOCIATION,
+                query_hash=query_hash,
+                column_names=tabular_result.column_names,
+                rows=tabular_result.rows,
+                group_column=group_col,
+                outcome_column=out_col,
+                expected_groups=expected_groups,
+            )
+            return compute_statistical_results(req)
+        return ()
+
+    if mode == PlanMode.PATIENT_LEVEL_EXTRACT:
+        if "duration_days" in cols_lower and "event_flag" in cols_lower:
+            return compute_statistical_results(
+                StatisticalComputeRequest(
+                    family=AnalyticsFamily.SURVIVAL_ANALYSIS,
+                    query_hash=query_hash,
+                    column_names=tabular_result.column_names,
+                    rows=tabular_result.rows,
+                )
+            )
+        if "observation_days" in cols_lower and "is_deceased" in cols_lower:
+            return compute_statistical_results(
+                StatisticalComputeRequest(
+                    family=AnalyticsFamily.SURVIVAL_ANALYSIS,
+                    query_hash=query_hash,
+                    column_names=tabular_result.column_names,
+                    rows=tabular_result.rows,
+                    group_column=cols_lower.get("gender_name"),
+                    duration_column=cols_lower["observation_days"],
+                    event_column=cols_lower["is_deceased"],
+                )
+            )
+        if "year_month" in cols_lower:
+            return compute_statistical_results(
+                StatisticalComputeRequest(
+                    family=AnalyticsFamily.TIME_SERIES_TREND_ANOMALY,
+                    query_hash=query_hash,
+                    column_names=tabular_result.column_names,
+                    rows=tabular_result.rows,
+                )
+            )
+    return ()
 
 
 class ClinicalPrismOrchestrator:
@@ -408,6 +538,33 @@ class ClinicalPrismOrchestrator:
         )
 
         # ------------------------------------------------------------------
+        # Stage 5B: Deterministic Statistical Compute Tier (Tier 2 + Arm B only)
+        # ------------------------------------------------------------------
+        statistical_results: tuple[StatisticalComputeResult, ...] = ()
+        if (
+            gate_outcome.succeeded
+            and gate_outcome.tabular_result is not None
+            and directive.routing.analytical_tier == AnalyticalTier.TIER_2_INFERENTIAL
+            and self._config.ablation.enable_statistical_compute
+        ):
+            s5b_start = time.perf_counter()
+            statistical_results = _dispatch_stage5b_analytics(
+                query_plan=query_plan,
+                cohort_state=cohort_state,
+                tabular_result=gate_outcome.tabular_result,
+                query_hash=gate_outcome.receipts[-1].query_hash,
+            )
+            s5b_ms = round((time.perf_counter() - s5b_start) * 1000.0, 3)
+            waterfall.append(
+                StageTelemetryEntry(
+                    stage_name="stage5b_statistical_compute",
+                    latency_ms=s5b_ms,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                )
+            )
+
+        # ------------------------------------------------------------------
         # Stage 6: Post-Execution Handoff Contract & Snapshot Commit
         # ------------------------------------------------------------------
         s6_start = time.perf_counter()
@@ -419,9 +576,10 @@ class ClinicalPrismOrchestrator:
             has_sanity_warning = any(
                 r.cohort_sanity_status == CohortSanityStatus.WARNING for r in gate_outcome.receipts
             )
+            has_stat_guardrails = any(bool(stat.guardrails) for stat in statistical_results)
             status = (
                 ResponseStatus.SUCCESS_WITH_CAVEATS
-                if (dq_refs or has_sanity_warning)
+                if (dq_refs or has_sanity_warning or has_stat_guardrails)
                 else ResponseStatus.SUCCESS
             )
             self._store.save_turn_snapshot(
@@ -458,6 +616,7 @@ class ClinicalPrismOrchestrator:
             concept_sets=concept_sets,
             sql_receipts=gate_outcome.receipts,
             tabular_result=gate_outcome.tabular_result,
+            statistical_results=statistical_results,
             stage_waterfall=tuple(waterfall),
             dq_caveat_refs=dq_refs,
             total_latency_ms=total_ms,

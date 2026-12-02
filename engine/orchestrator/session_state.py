@@ -643,10 +643,17 @@ class SessionCohortStateManager:
 
         if resolved_arms:
             comp_set = set(directive.complement_arm_indices)
+
+            def _complement_label(cs: ConceptSetContract) -> str:
+                dom = next((c.domain_id for c in cs.concepts if not c.is_excluded), None)
+                if dom in (OMOPDomain.CONDITION, OMOPDomain.PROCEDURE):
+                    return f"Without {cs.entity_span}"
+                return f"Not on {cs.entity_span}"
+
             comparison_arms = [
                 ComparisonArmSpec(
                     arm_id=f"arm-{idx + 1}",
-                    label=(f"Not on {cs.entity_span}" if idx in comp_set else cs.entity_span),
+                    label=(_complement_label(cs) if idx in comp_set else cs.entity_span),
                     concept_set_ids=(cs.concept_set_id,),
                 )
                 for idx, cs in enumerate(resolved_arms)

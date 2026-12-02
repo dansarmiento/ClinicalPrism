@@ -35,15 +35,33 @@ _EXPLICIT_RESET_RE = re.compile(
 _TIER2_RE = re.compile(
     r"(?:\bvs\.(?=\s|$)|\b(?:compare|versus|vs|p[-\s]?value|statistically\s+significant|"
     r"t[-\s]?test|welch|mann[-\s]?whitney|anova|kruskal|chi[-\s]?square|fisher|"
-    r"kaplan[-\s]?meier|survival|time\s+to\s+event|log[-\s]?rank|hazard|"
-    r"mann[-\s]?kendall|anomaly|mad\s+anomaly|sankey|pathway|treatment\s+sequence|"
-    r"odds\s+ratio|risk\s+ratio)\b)",
+    r"kaplan[-\s]?meier|survival|time[-\s]?to[-\s]?event|log[-\s]?rank|hazard|"
+    r"mann[-\s]?kendall|anomaly|anomalies|mad\s+anomaly|monotonic\s+trend|"
+    r"sankey|pathways?|treatment\s+sequences?|lines?\s+of\s+therapy|"
+    r"odds\s+ratio|risk\s+ratio|relative\s+risk|categorical\s+association|"
+    r"association\s+between)\b)",
     re.IGNORECASE,
 )
-# Fixed "vs." boundary regex: \bvs\.(?=\s|$) handles period cleanly without trailing \b bug.
-_COMPARE_BETWEEN_RE = re.compile(
-    r"(?:compare|difference\s+in|evaluate)?\s*(?P<outcome>.+?)\s+\bbetween\b\s+"
-    r"(?P<arm_a>.+?)\s+(?:\bvs\.(?=\s|$)|\b(?:vs|versus|and)\b)\s+(?P<arm_b>.+)$",
+_CATEGORICAL_ASSOC_RE = re.compile(
+    r"\b(?:chi[-\s]?square|fisher(?:'s)?\s+exact|odds\s+ratio|"
+    r"risk\s+ratio|relative\s+risk|categorical\s+association|association)\b",
+    re.IGNORECASE,
+)
+_MORT_OR_READMIT_RE = re.compile(r"\b(?:mortality|death|deceased|readmissions?)\b", re.IGNORECASE)
+_ARM_VS_SPLIT_RE = re.compile(r"\s+(?:\bvs\.(?=\s|$)|\b(?:vs|versus)\b)\s+", re.IGNORECASE)
+# Prefer splitting arms on vs./vs/versus before falling back to 'and' so compound cohort
+# phrases like "patients with diabetes and hypertension taking metformin vs lisinopril"
+# never split on the cohort conjunction "and".
+_COMPARE_BETWEEN_VS_RE = re.compile(
+    r"(?:compare|difference\s+in|evaluate)?\s*(?P<outcome>.+?)\s+"
+    r"\b(?:between|across|among)\b\s+"
+    r"(?P<arm_a>.+?)\s+(?:\bvs\.(?=\s|$)|\b(?:vs|versus)\b)\s+(?P<arm_b>.+)$",
+    re.IGNORECASE,
+)
+_COMPARE_BETWEEN_AND_RE = re.compile(
+    r"(?:compare|difference\s+in|evaluate)?\s*(?P<outcome>.+?)\s+"
+    r"\b(?:between|across|among)\b\s+"
+    r"(?P<arm_a>.+?)\s+\band\b\s+(?P<arm_b>.+)$",
     re.IGNORECASE,
 )
 _COMPARE_SIMPLE_VS_RE = re.compile(
@@ -99,17 +117,18 @@ _EXCLUDE_CLAUSE_RE = re.compile(
 
 # Demographic / temporal modifier extractors
 _AGE_GE_RE = re.compile(
-    r"\b(?:age|aged)\s*(?:>=|at\s+least|over|above|>\s*=)\s*(\d{1,3})\b|"
+    r"\b(?:age|aged)\s*(?:>=|at\s+least|over|above|>\s*=)\s*(\d{1,3})(?!,\d)\b|"
     r"\b(?:patients?|adults?|women|men|females?|males?|individuals?|people|persons?)\s+"
-    r"(?:over|above|older\s+than)\s+(\d{1,3})\b|"
-    r"\bolder\s+than\s+(\d{1,3})\b|\b(\d{1,3})\+\s*(?:years|yrs)\b",
+    r"(?:over|above|older\s+than)\s+(\d{1,3})(?!,\d)\b|"
+    r"\b(?:over|above|older\s+than)\s+(\d{1,3})(?!,\d)(?!\s*(?:mg|ml|mmhg|%|days?|weeks?|months?))\b|"
+    r"\b(\d{1,3})\+\s*(?:years|yrs)\b",
     re.IGNORECASE,
 )
 _AGE_LE_RE = re.compile(
-    r"\b(?:age|aged)\s*(?:<=|under|below|at\s+most|<\s*=)\s*(\d{1,3})\b|"
+    r"\b(?:age|aged)\s*(?:<=|under|below|at\s+most|<\s*=)\s*(\d{1,3})(?!,\d)\b|"
     r"\b(?:patients?|adults?|women|men|females?|males?|individuals?|people|persons?)\s+"
-    r"(?:under|below|younger\s+than)\s+(\d{1,3})\b|"
-    r"\byounger\s+than\s+(\d{1,3})\b",
+    r"(?:under|below|younger\s+than)\s+(\d{1,3})(?!,\d)\b|"
+    r"\b(?:under|below|younger\s+than)\s+(\d{1,3})(?!,\d)(?!\s*(?:mg|ml|mmhg|%|days?|weeks?|months?))\b",
     re.IGNORECASE,
 )
 _AGE_BETWEEN_RE = re.compile(
@@ -130,7 +149,9 @@ _DATE_BEFORE_YEAR_RE = re.compile(r"\b(?:before|until|through)\s+(20\d{2})\b", r
 _WRAPPER_PREFIX_RE = re.compile(
     r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?"
     r"(?:show\s+(?:me\s+)?|list\s+|find\s+|get\s+|count\s+|calculate\s+|compute\s+|"
-    r"compare\s+|analyze\s+|what\s+is\s+(?:the\s+)?|what\s+are\s+(?:the\s+)?|"
+    r"compare\s+|analyze\s+|run\s+|evaluate\s+|perform\s+|detect\s+|"
+    r"test\s+|assess\s+|check\s+|examine\s+|"
+    r"what\s+is\s+(?:the\s+)?|what\s+are\s+(?:the\s+)?|"
     r"how\s+many\s+|"
     r"restrict\s+(?:this\s+|that\s+|it\s+|them\s+|the\s+cohort\s+)?to\s+|"
     r"filter\s+(?:this\s+|that\s+|it\s+|them\s+|the\s+cohort\s+)?to\s+|"
@@ -140,8 +161,8 @@ _WRAPPER_PREFIX_RE = re.compile(
     r"among\s+(?:them|those|these)\s+)?"
     r"(?:patients?|individuals?|subjects?|people|persons?|cases?|cohort)?\s*"
     r"(?:who\s+(?:also\s+)?|with\s+|having\s+|have\s+|had\s+|are\s+|were\s+|"
-    r"diagnosed\s+with\s+|taking\s+|prescribed\s+|receiving\s+|on\s+|underwent\s+|"
-    r"undergoing\s+|treated\s+with\s+)?\s*"
+    r"diagnosed\s+with\s+|taking\s+|prescribed\s+|receiving\s+|on\s+|for\s+|of\s+|in\s+|"
+    r"underwent\s+|undergoing\s+|treated\s+with\s+)?\s*"
     r"(?:a\s+|an\s+|the\s+)?",
     re.IGNORECASE,
 )
@@ -187,11 +208,40 @@ _MODIFIER_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     re.compile(r"\bduration\s+(?:of|for)\b", re.IGNORECASE),
     re.compile(r"\b(?:30[-\s]?day\s+)?(?:inpatient\s+)?readmission\s+rate\b", re.IGNORECASE),
+    re.compile(r"\b(?:30[-\s]?day\s+)?(?:inpatient\s+)?readmissions?\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:kaplan[-\s]?meier|log[-\s]?rank|time[-\s]?to[-\s]?event|"
+        r"median\s+survival|survival(?:\s+(?:analysis|curves?|rates?|time))?|"
+        r"hazard\s+ratio|mortality(?:\s+rate)?|death\s+rate)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:chi[-\s]?square|fisher(?:'s)?\s+exact|odds\s+ratio|"
+        r"relative\s+risk|risk\s+ratio|categorical\s+association|association)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:mann[-\s]?kendall(?:\s+trend)?|mad\s+anomaly(?:\s+detection)?|"
+        r"anomaly\s+detection|anomalies|monotonic\s+trend)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:longitudinal\s+)?(?:sankey\s+)?(?:treatment\s+pathways?|"
+        r"treatment\s+sequences?|lines?\s+of\s+therapy|sankey|pathways?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:welch(?:'s)?\s+t[-\s]?test|t[-\s]?test|mann[-\s]?whitney(?:\s+u)?|"
+        r"one[-\s]?way\s+anova|anova|kruskal[-\s]?wallis|p[-\s]?value|"
+        r"statistically\s+significant)\b",
+        re.IGNORECASE,
+    ),
     re.compile(
         r"\b(?:rate\s+of|prevalence\s+of|incidence\s+of|number\s+of|count\s+of|"
         r"average|mean|median|latest|levels?|values?)\b",
         re.IGNORECASE,
     ),
+    re.compile(r"\b(?:prevalence|incidence)\b", re.IGNORECASE),
     re.compile(r"\b(?:patients?|individuals?|subjects?|people|persons?)\b", re.IGNORECASE),
 )
 
@@ -240,6 +290,10 @@ _PURE_FILLER_TOKENS: frozenset[str] = frozenset(
         "trend",
         "active",
         "per",
+        "test",
+        "assess",
+        "check",
+        "examine",
     }
 )
 
@@ -275,6 +329,11 @@ def _canonicalize_clinical_phrase(phrase: str) -> str:
 
 def _clean_clinical_fragment(text: str) -> str:
     cleaned = text.strip(" \t\n\r?!.,;:")
+    # Strip demographic/age/statistical modifiers BEFORE wrapper prefixes so phrases like
+    # "patients under 30" or "patients over 65" never lose their leading noun before stripping.
+    for pat in _MODIFIER_STRIP_PATTERNS:
+        cleaned = pat.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" \t\n\r?!.,;:")
     for _ in range(3):
         prev = cleaned
         cleaned = _WRAPPER_PREFIX_RE.sub("", cleaned).strip(" \t\n\r?!.,;:")
@@ -391,55 +450,71 @@ def _shares_locked_entity_tokens(
     return False
 
 
+def _split_arm_segments(raw_arm_a: str, raw_arm_b: str) -> list[str]:
+    """Expand 2-arm or 3+-arm comparison clauses ('A, B, and C' or 'A vs B vs C')."""
+    segments: list[str] = []
+    for raw_part in (raw_arm_a, raw_arm_b):
+        for vs_chunk in _ARM_VS_SPLIT_RE.split(raw_part.strip()):
+            chunk = vs_chunk.strip(" \t\n\r?!.;:")
+            if not chunk:
+                continue
+            if "," in chunk:
+                for sub in chunk.split(","):
+                    cleaned_sub = sub.strip(" \t\n\r?!.;:")
+                    if cleaned_sub:
+                        segments.append(cleaned_sub)
+            else:
+                segments.append(chunk)
+    return segments
+
+
 def _decompose_comparison_arm_text(
     raw_arm_a: str,
     raw_arm_b: str,
 ) -> tuple[list[str], list[str], tuple[int, ...]]:
-    """Decompose shared cohort criteria, positive arms, and complement arms."""
+    """Decompose shared cohort criteria, 2+ positive arms, and complement arms."""
     shared_inclusions: list[str] = []
     complement_indices: list[int] = []
-
-    raw_a = raw_arm_a.strip(" \t\n\r?!.,;:")
-    raw_b = raw_arm_b.strip(" \t\n\r?!.,;:")
-
-    # Split "<cohort> on <arm>" on arm A (e.g., "diabetic patients on metformin")
-    arm_a_clean = ""
-    if m_a := _ARM_COHORT_SPLIT_RE.match(raw_a):
-        cohort_a = _clean_clinical_fragment(m_a.group("cohort"))
-        exposure_a = _clean_clinical_fragment(m_a.group("arm"))
-        if cohort_a:
-            shared_inclusions.append(cohort_a)
-        arm_a_clean = exposure_a
-    if not arm_a_clean:
-        arm_a_clean = _clean_clinical_fragment(raw_a)
-
-    # Check whether arm B is a negated complement ("those not on albuterol", "unexposed")
-    arm_b_clean = ""
-    if _GENERIC_COMPLEMENT_ARM_RE.match(raw_b):
-        arm_b_clean = arm_a_clean
-        if arm_b_clean:
-            complement_indices.append(1)
-    elif m_neg := _NEGATED_ARM_RE.match(raw_b):
-        target_raw = m_neg.group("target").strip(" \t\n\r?!.,;:")
-        if target_raw.casefold() in {"it", "them", "this", "that"}:
-            arm_b_clean = arm_a_clean
-        else:
-            arm_b_clean = _clean_clinical_fragment(target_raw) or arm_a_clean
-        if arm_b_clean:
-            complement_indices.append(1)
-    else:
-        if m_b := _ARM_COHORT_SPLIT_RE.match(raw_b):
-            cohort_b = _clean_clinical_fragment(m_b.group("cohort"))
-            exposure_b = _clean_clinical_fragment(m_b.group("arm"))
-            if cohort_b and cohort_b not in shared_inclusions:
-                shared_inclusions.append(cohort_b)
-            arm_b_clean = exposure_b
-        if not arm_b_clean:
-            arm_b_clean = _clean_clinical_fragment(raw_b)
-
     arms: list[str] = []
-    if arm_a_clean and arm_b_clean:
-        arms.extend([arm_a_clean, arm_b_clean])
+
+    raw_segments = _split_arm_segments(raw_arm_a, raw_arm_b)
+    if len(raw_segments) < 2:
+        return shared_inclusions, arms, ()
+
+    for idx, raw_seg in enumerate(raw_segments):
+        seg = raw_seg.strip(" \t\n\r?!.,;:")
+        if idx > 0 and _GENERIC_COMPLEMENT_ARM_RE.match(seg):
+            if arms:
+                arms.append(arms[0])
+                complement_indices.append(len(arms) - 1)
+            continue
+        if idx > 0 and (m_neg := _NEGATED_ARM_RE.match(seg)):
+            target_raw = m_neg.group("target").strip(" \t\n\r?!.,;:")
+            if target_raw.casefold() in {"it", "them", "this", "that"}:
+                arm_clean = arms[0] if arms else ""
+            else:
+                arm_clean = _clean_clinical_fragment(target_raw) or (arms[0] if arms else "")
+            if arm_clean:
+                arms.append(arm_clean)
+                complement_indices.append(len(arms) - 1)
+            continue
+
+        arm_clean = ""
+        if m_split := _ARM_COHORT_SPLIT_RE.match(seg):
+            raw_cohort = m_split.group("cohort")
+            # Support compound shared cohort criteria ("diabetes and hypertension")
+            for sub_cohort in re.split(r"\s+\band\b\s+", raw_cohort, flags=re.IGNORECASE):
+                cohort_part = _clean_clinical_fragment(sub_cohort)
+                if cohort_part and cohort_part not in shared_inclusions:
+                    shared_inclusions.append(cohort_part)
+            arm_clean = _clean_clinical_fragment(m_split.group("arm"))
+        if not arm_clean:
+            arm_clean = _clean_clinical_fragment(seg)
+        if arm_clean:
+            arms.append(arm_clean)
+
+    if len(arms) < 2:
+        return shared_inclusions, [], ()
     return shared_inclusions, arms, tuple(complement_indices)
 
 
@@ -488,7 +563,8 @@ class IntentTierRouter:
         inclusion_phrases: list[str] = []
         exclusion_phrases: list[str] = []
 
-        if m := _COMPARE_BETWEEN_RE.search(query):
+        matched_between_and = False
+        if m := _COMPARE_BETWEEN_VS_RE.search(query):
             shared_inc, arms, comp_idx = _decompose_comparison_arm_text(
                 m.group("arm_a"), m.group("arm_b")
             )
@@ -499,6 +575,18 @@ class IntentTierRouter:
                 inclusion_phrases.extend(shared_inc)
                 arm_phrases.extend(arms)
                 complement_arm_indices = comp_idx
+        elif m := _COMPARE_BETWEEN_AND_RE.search(query):
+            shared_inc, arms, comp_idx = _decompose_comparison_arm_text(
+                m.group("arm_a"), m.group("arm_b")
+            )
+            if arms:
+                out_clean = _clean_clinical_fragment(m.group("outcome"))
+                if out_clean:
+                    outcome_phrase = out_clean
+                inclusion_phrases.extend(shared_inc)
+                arm_phrases.extend(arms)
+                complement_arm_indices = comp_idx
+                matched_between_and = True
         elif m := _COMPARE_SIMPLE_VS_RE.search(query):
             shared_inc, arms, comp_idx = _decompose_comparison_arm_text(
                 m.group("arm_a"), m.group("arm_b")
@@ -507,6 +595,22 @@ class IntentTierRouter:
                 inclusion_phrases.extend(shared_inc)
                 arm_phrases.extend(arms)
                 complement_arm_indices = comp_idx
+
+        # HIGH-03: For categorical "association between X and Y" (2 entities, no explicit
+        # outcome_phrase, no mortality/readmission cue), route X (vs Not on X) as exposure
+        # and Y as outcome_phrase rather than silently substituting mortality.
+        if (
+            matched_between_and
+            and _CATEGORICAL_ASSOC_RE.search(query)
+            and outcome_phrase is None
+            and len(arm_phrases) == 2
+            and not complement_arm_indices
+            and not _MORT_OR_READMIT_RE.search(query)
+        ):
+            exposure_phrase, target_outcome = arm_phrases[0], arm_phrases[1]
+            arm_phrases = [exposure_phrase, exposure_phrase]
+            complement_arm_indices = (1,)
+            outcome_phrase = target_outcome
 
         if not arm_phrases:
             # Extract exclusion clauses before stripping inclusion phrases

@@ -141,6 +141,13 @@ class SQLGenerationMode(StrEnum):
     DETERMINISTIC_ONLY = "DETERMINISTIC_ONLY"
 
 
+class StatisticalComputeArm(StrEnum):
+    """M6 Ablation #5 switch: pure SQL aggregates vs. SQL extract + Python statistical compute."""
+
+    ARM_B_SQL_PLUS_PYTHON_STATS = "ARM_B_SQL_PLUS_PYTHON_STATS"
+    ARM_A_PURE_SQL_ONLY = "ARM_A_PURE_SQL_ONLY"
+
+
 @dataclass(frozen=True, slots=True)
 class OrchestratorDatabaseConfig:
     """PostgreSQL 18 connection and read-only session guardrail settings."""
@@ -216,10 +223,11 @@ def load_calibrated_explain_config(path: Path | None = None) -> ExplainCostGateC
 
 @dataclass(frozen=True, slots=True)
 class OrchestratorAblationConfig:
-    """Switchboard governing M6 Ablation #1, Ablation #3, and SQL generation mode."""
+    """Switchboard governing M6 Ablation #1, Ablation #3, Ablation #5, and SQL generation mode."""
 
     schema_arm: SchemaTargetArm = SchemaTargetArm.ARM_B_ANALYTICS_MART
     safety_arm: SafetyGateArm = SafetyGateArm.ARM_C_FULL_4_LAYER_REFLECTIVE
+    statistical_arm: StatisticalComputeArm = StatisticalComputeArm.ARM_B_SQL_PLUS_PYTHON_STATS
     sql_generation_mode: SQLGenerationMode = SQLGenerationMode.DETERMINISTIC_FIRST
     executed_role: PostgresReadOnlyRole | None = None
 
@@ -262,6 +270,11 @@ class OrchestratorAblationConfig:
     def enable_sanity_gate(self) -> bool:
         """Whether Layer 4 post-execution semantic sanity gate is active."""
         return self.safety_arm == SafetyGateArm.ARM_C_FULL_4_LAYER_REFLECTIVE
+
+    @property
+    def enable_statistical_compute(self) -> bool:
+        """Whether Stage 5B deterministic statistical compute (engine/analytics) is active."""
+        return self.statistical_arm == StatisticalComputeArm.ARM_B_SQL_PLUS_PYTHON_STATS
 
     def allowed_tables_by_schema(self) -> dict[str, frozenset[str]]:
         """Return exact schema -> table allowlist for the active Ablation #1 arm."""
@@ -312,6 +325,7 @@ __all__ = [
     "SQLGenerationMode",
     "SafetyGateArm",
     "SchemaTargetArm",
+    "StatisticalComputeArm",
     "get_role_password",
     "load_calibrated_explain_config",
     "require_role_password",

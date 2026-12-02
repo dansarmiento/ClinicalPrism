@@ -159,9 +159,13 @@ class SchemaExemplarLinker:
             PlanMode.TEMPORAL_TREND,
         ):
             selected_fq_tables.add("analytics_mart.mart_person_time_monthly")
-        if plan_mode in (PlanMode.COHORT_PREVALENCE, PlanMode.DRUG_PERSISTENCE):
+        if plan_mode in (
+            PlanMode.COHORT_PREVALENCE,
+            PlanMode.DRUG_PERSISTENCE,
+            PlanMode.TREATMENT_PATHWAY_EXTRACT,
+        ):
             selected_fq_tables.add("analytics_mart.mart_clinical_eras")
-        if plan_mode == PlanMode.READMISSION_RATE:
+        if plan_mode in (PlanMode.READMISSION_RATE, PlanMode.CATEGORICAL_CONTINGENCY_EXTRACT):
             selected_fq_tables.add("analytics_mart.mart_encounters")
 
         tables = tuple(

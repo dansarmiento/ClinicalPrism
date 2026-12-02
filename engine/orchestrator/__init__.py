@@ -23,6 +23,7 @@ from engine.orchestrator.config import (
     SafetyGateArm,
     SchemaTargetArm,
     SQLGenerationMode,
+    StatisticalComputeArm,
     load_calibrated_explain_config,
 )
 from engine.orchestrator.exemplars import (
@@ -146,6 +147,7 @@ __all__ = [
     "SessionCohortStateManager",
     "SessionStore",
     "Stage2TransitionResult",
+    "StatisticalComputeArm",
     "TabularResultSet",
     "TurnDirective",
     "VOCAB_ALLOWED_TABLES",

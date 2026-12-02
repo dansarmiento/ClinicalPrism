@@ -1,0 +1,180 @@
+{
+  "schema_version": "1.0.0",
+  "calibrated_at": "2026-12-02T16:09:38.652623+00:00",
+  "role": "clinicalprism_ro",
+  "calibrated_thresholds": {
+    "max_total_cost": 320000.0,
+    "max_nested_loop_rows": 100000,
+    "max_estimated_plan_rows": 100000,
+    "concept_seq_scan_row_floor": 5000
+  },
+  "canonical_max_cost": 217034.92,
+  "canonical_max_rows": 12652,
+  "pathological_min_cost": 5545.99,
+  "measurements": [
+    {
+      "query_name": "canonical_t1_active_condition_era_prevalence",
+      "category": "canonical",
+      "ast_passed": true,
+      "top_total_cost": 217034.92,
+      "estimated_rows": 120,
+      "plan_warnings": [
+        "EVENT_MART_SEQ_SCAN: Seq Scan on 'mart_clinical_eras' (Plan Rows=113771)."
+      ],
+      "hard_rejections": [],
+      "advisory_warnings": [
+        "EVENT_MART_SEQ_SCAN: Seq Scan on 'mart_clinical_eras' (Plan Rows=113771)."
+      ],
+      "layer3_verdict": "PASS"
+    },
+    {
+      "query_name": "canonical_t1_new_onset_condition_incidence",
+      "category": "canonical",
+      "ast_passed": true,
+      "top_total_cost": 7450.34,
+      "estimated_rows": 1,
+      "plan_warnings": [
+        "BENIGN_SMALL_TABLE_SEQ_SCAN: Seq Scan on small table 'mart_person_time_monthly' (Plan Rows=10129).",
+        "EVENT_MART_SEQ_SCAN: Seq Scan on 'mart_conditions' (Plan Rows=206723)."
+      ],
+      "hard_rejections": [],
+      "advisory_warnings": [
+        "BENIGN_SMALL_TABLE_SEQ_SCAN: Seq Scan on small table 'mart_person_time_monthly' (Plan Rows=10129).",
+        "EVENT_MART_SEQ_SCAN: Seq Scan on 'mart_conditions' (Plan Rows=206723)."
+      ],
+      "layer3_verdict": "PASS"
+    },
+    {
+      "query_name": "canonical_t1_latest_measurement_hba1c",
+      "category": "canonical",
+      "ast_passed": true,
+      "top_total_cost": 168989.44,
+      "estimated_rows": 31,
+      "plan_warnings": [],
+      "hard_rejections": [],
+      "advisory_warnings": [],
+      "layer3_verdict": "PASS"
+    },
+    {
+      "query_name": "canonical_t1_multi_ingredient_drug_exposure",
+      "category": "canonical",
+      "ast_passed": true,
+      "top_total_cost": 166029.86,
+      "estimated_rows": 4,
+      "plan_warnings": [
+        "BENIGN_SMALL_TABLE_SEQ_SCAN: Seq Scan on small table 'mart_patient_summary' (Plan Rows=11804)."
+      ],
+      "hard_rejections": [],
+      "advisory_warnings": [
+        "BENIGN_SMALL_TABLE_SEQ_SCAN: Seq Scan on small table 'mart_patient_summary' (Plan Rows=11804)."
+      ],
+      "layer3_verdict": "PASS"
+    },
+    {
+      "query_name": "canonical_t1_inpatient_30d_readmission_rate",
+      "category": "canonical",
+      "ast_passed": true,
+      "top_total_cost": 16933.4,
+      "estimated_rows": 6,
+      "plan_warnings": [],
+      "hard_rejections": [],
+      "advisory_warnings": [],
+      "layer3_verdict": "PASS"
+    },
+    {
+      "query_name": "canonical_t1_procedure_depth3_parity",
+      "category": "canonical",
+      "ast_passed": true,
+      "top_total_cost": 129029.81,
+      "estimated_rows": 1,
+      "plan_warnings": [
+        "EVENT_MART_SEQ_SCAN: Seq Scan on 'mart_procedures' (Plan Rows=958259)."
+      ],
+      "hard_rejections": [],
+      "advisory_warnings": [
+        "EVENT_MART_SEQ_SCAN: Seq Scan on 'mart_procedures' (Plan Rows=958259)."
+      ],
+      "layer3_verdict": "PASS"
+    },
+    {
+      "query_name": "canonical_t2_two_arm_measurement_extract",
+      "category": "canonical",
+      "ast_passed": true,
+      "top_total_cost": 171211.52,
+      "estimated_rows": 12652,
+      "plan_warnings": [],
+      "hard_rejections": [],
+      "advisory_warnings": [],
+      "layer3_verdict": "PASS"
+    },
+    {
+      "query_name": "pathological_undeduplicated_concept_ancestor_fanout",
+      "category": "pathological",
+      "ast_passed": true,
+      "top_total_cost": 370999.9,
+      "estimated_rows": 10618,
+      "plan_warnings": [
+        "RUNAWAY_TOTAL_COST: EXPLAIN top_total_cost=370999.9 exceeds calibrated limit 320000.0.",
+        "NESTED_LOOP_OR_FANOUT_EXPLOSION: Nested Loop Plan Rows=14505353 exceeds limit 100000.",
+        "MISSING_LIMIT_OR_AGGREGATION_ON_RAW_SCAN: un-limited scan estimates 10618 rows, exceeding enforced_row_limit=5000."
+      ],
+      "hard_rejections": [
+        "RUNAWAY_TOTAL_COST: EXPLAIN top_total_cost=370999.9 exceeds calibrated limit 320000.0.",
+        "NESTED_LOOP_OR_FANOUT_EXPLOSION: Nested Loop Plan Rows=14505353 exceeds limit 100000.",
+        "MISSING_LIMIT_OR_AGGREGATION_ON_RAW_SCAN: un-limited scan estimates 10618 rows, exceeding enforced_row_limit=5000."
+      ],
+      "advisory_warnings": [],
+      "layer3_verdict": "BLOCK"
+    },
+    {
+      "query_name": "pathological_function_wrapped_concept_id_seq_scan",
+      "category": "pathological",
+      "ast_passed": true,
+      "top_total_cost": 205119.29,
+      "estimated_rows": 1,
+      "plan_warnings": [
+        "CONCEPT_ID_SEQ_SCAN_ON_LARGE_MART: non-sargable or unindexed Seq Scan on 'mart_measurements' with Filter='(COALESCE(measurement_concept_id, 0) = 3004410)' (Plan Rows=17554)."
+      ],
+      "hard_rejections": [
+        "CONCEPT_ID_SEQ_SCAN_ON_LARGE_MART: non-sargable or unindexed Seq Scan on 'mart_measurements' with Filter='(COALESCE(measurement_concept_id, 0) = 3004410)' (Plan Rows=17554)."
+      ],
+      "advisory_warnings": [],
+      "layer3_verdict": "BLOCK"
+    },
+    {
+      "query_name": "pathological_function_wrapped_condition_concept_id_seq_scan",
+      "category": "pathological",
+      "ast_passed": true,
+      "top_total_cost": 5545.99,
+      "estimated_rows": 1,
+      "plan_warnings": [
+        "CONCEPT_ID_SEQ_SCAN_ON_LARGE_MART: non-sargable or unindexed Seq Scan on 'mart_conditions' with Filter='(COALESCE(condition_concept_id, 0) = 201826)' (Plan Rows=1034)."
+      ],
+      "hard_rejections": [
+        "CONCEPT_ID_SEQ_SCAN_ON_LARGE_MART: non-sargable or unindexed Seq Scan on 'mart_conditions' with Filter='(COALESCE(condition_concept_id, 0) = 201826)' (Plan Rows=1034)."
+      ],
+      "advisory_warnings": [],
+      "layer3_verdict": "BLOCK"
+    },
+    {
+      "query_name": "pathological_unlimited_raw_event_mart_scan",
+      "category": "pathological",
+      "ast_passed": true,
+      "top_total_cost": 259309.64,
+      "estimated_rows": 6394212,
+      "plan_warnings": [
+        "NESTED_LOOP_OR_FANOUT_EXPLOSION: root estimated_rows=6394212 exceeds calibrated limit 100000.",
+        "MISSING_LIMIT_OR_AGGREGATION_ON_RAW_SCAN: un-limited scan estimates 6394212 rows, exceeding enforced_row_limit=5000.",
+        "EVENT_MART_SEQ_SCAN: Seq Scan on 'mart_measurements' (Plan Rows=6394212)."
+      ],
+      "hard_rejections": [
+        "NESTED_LOOP_OR_FANOUT_EXPLOSION: root estimated_rows=6394212 exceeds calibrated limit 100000.",
+        "MISSING_LIMIT_OR_AGGREGATION_ON_RAW_SCAN: un-limited scan estimates 6394212 rows, exceeding enforced_row_limit=5000."
+      ],
+      "advisory_warnings": [
+        "EVENT_MART_SEQ_SCAN: Seq Scan on 'mart_measurements' (Plan Rows=6394212)."
+      ],
+      "layer3_verdict": "BLOCK"
+    }
+  ]
+}

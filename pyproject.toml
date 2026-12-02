@@ -13,6 +13,7 @@ dependencies = [
     "pydantic>=2.10,<3",
     "pyyaml>=6.0,<7",
     "safetensors>=0.4,<1",
+    "sqlglot>=25,<27",
     "torch>=2.5,<3",
     "transformers>=4.46,<5",
 ]
@@ -21,6 +22,7 @@ dependencies = [
 clinicalprism-ingest = "data_platform.ingest.cli:main"
 clinicalprism-dbt = "data_platform.dbt_omop.cli:main"
 clinicalprism-terminology = "engine.terminology.cli:main"
+clinicalprism-orchestrator = "engine.orchestrator.cli:main"
 
 [dependency-groups]
 dbt = [

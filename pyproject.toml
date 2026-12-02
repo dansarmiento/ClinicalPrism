@@ -9,7 +9,11 @@ description = "Headless-first clinical analytics and OMOP cohort intelligence pl
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "pydantic>=2.10,<3",
+    "psycopg[binary]>=3.2,<4",
 ]
+
+[project.scripts]
+clinicalprism-ingest = "data_platform.ingest.cli:main"
 
 [dependency-groups]
 dev = [
@@ -30,7 +34,10 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra -m 'not postgres'"
+markers = [
+    "postgres: live PostgreSQL 18 integration tests requiring an initialized clinicalprism database",
+]
 
 [tool.importlinter]
 root_packages = ["engine", "data_platform", "eval_lab", "desktop_ui"]

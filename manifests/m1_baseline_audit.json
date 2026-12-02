@@ -1,0 +1,476 @@
+{
+  "generated_at": "2026-12-01T23:46:07.199456+00:00",
+  "database": "clinicalprism",
+  "domain_unmapped_baselines": [
+    {
+      "domain_table": "conditions",
+      "target_vocabularies": [
+        "SNOMED",
+        "ICD10CM"
+      ],
+      "total_rows": 482747,
+      "in_scope_rows": 482747,
+      "out_of_scope_vocab_rows": 0,
+      "in_scope_unmapped_rows": 3454,
+      "in_scope_unmapped_rate": 0.007155,
+      "distinct_codes": 857,
+      "distinct_in_scope_unmapped_codes": 14,
+      "distinct_out_of_scope_codes": 0,
+      "distinct_mapped_standard_concepts": 688,
+      "out_of_scope_vocabularies": [],
+      "top_in_scope_unmapped_codes": [
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "55680006",
+          "description": "Drug overdose",
+          "row_count": 1600
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "62106007",
+          "description": "Concussion with no loss of consciousness",
+          "row_count": 660
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "6525002",
+          "description": "Dependent drug abuse (disorder)",
+          "row_count": 575
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "446654005",
+          "description": "Refugee (person)",
+          "row_count": 537
+        },
+        {
+          "vocabulary_id": "ICD10CM",
+          "code": "C77.0",
+          "description": "Secondary and unspecified malignant neoplasm of lymph nodes of head  face and neck",
+          "row_count": 36
+        },
+        {
+          "vocabulary_id": "ICD10CM",
+          "code": "C79.89",
+          "description": "Secondary malignant neoplasm of other specified sites",
+          "row_count": 19
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "94260004",
+          "description": "Secondary malignant neoplasm of colon",
+          "row_count": 14
+        },
+        {
+          "vocabulary_id": "ICD10CM",
+          "code": "C79.9",
+          "description": "Secondary malignant neoplasm of unspecified site",
+          "row_count": 4
+        },
+        {
+          "vocabulary_id": "ICD10CM",
+          "code": "C79.51",
+          "description": "Secondary malignant neoplasm of bone",
+          "row_count": 3
+        },
+        {
+          "vocabulary_id": "ICD10CM",
+          "code": "C77.9",
+          "description": "Secondary and unspecified malignant neoplasm of lymph node  unspecified",
+          "row_count": 2
+        }
+      ]
+    },
+    {
+      "domain_table": "medications",
+      "target_vocabularies": [
+        "RxNorm"
+      ],
+      "total_rows": 826753,
+      "in_scope_rows": 826753,
+      "out_of_scope_vocab_rows": 0,
+      "in_scope_unmapped_rows": 0,
+      "in_scope_unmapped_rate": 0.0,
+      "distinct_codes": 360,
+      "distinct_in_scope_unmapped_codes": 0,
+      "distinct_out_of_scope_codes": 0,
+      "distinct_mapped_standard_concepts": 361,
+      "out_of_scope_vocabularies": [],
+      "top_in_scope_unmapped_codes": []
+    },
+    {
+      "domain_table": "observations",
+      "target_vocabularies": [
+        "LOINC"
+      ],
+      "total_rows": 11983027,
+      "in_scope_rows": 11983027,
+      "out_of_scope_vocab_rows": 0,
+      "in_scope_unmapped_rows": 326356,
+      "in_scope_unmapped_rate": 0.027235,
+      "distinct_codes": 268,
+      "distinct_in_scope_unmapped_codes": 23,
+      "distinct_out_of_scope_codes": 0,
+      "distinct_mapped_standard_concepts": 245,
+      "out_of_scope_vocabularies": [],
+      "top_in_scope_unmapped_codes": [
+        {
+          "vocabulary_id": "LOINC",
+          "code": "DALY",
+          "description": "DALY",
+          "row_count": 107616
+        },
+        {
+          "vocabulary_id": "LOINC",
+          "code": "QALY",
+          "description": "QALY",
+          "row_count": 107616
+        },
+        {
+          "vocabulary_id": "LOINC",
+          "code": "QOLS",
+          "description": "QOLS",
+          "row_count": 107616
+        },
+        {
+          "vocabulary_id": "LOINC",
+          "code": "X9999-1",
+          "description": "Operative Status Value",
+          "row_count": 1112
+        },
+        {
+          "vocabulary_id": "LOINC",
+          "code": "X9999-2",
+          "description": "Priority Level",
+          "row_count": 1112
+        },
+        {
+          "vocabulary_id": "LOINC",
+          "code": "21908-9",
+          "description": "Stage group.clinical Cancer",
+          "row_count": 180
+        },
+        {
+          "vocabulary_id": "LOINC",
+          "code": "21905-5",
+          "description": "Primary tumor.clinical [Class] Cancer",
+          "row_count": 96
+        },
+        {
+          "vocabulary_id": "LOINC",
+          "code": "21907-1",
+          "description": "Distant metastases.clinical [Class] Cancer",
+          "row_count": 96
+        },
+        {
+          "vocabulary_id": "LOINC",
+          "code": "85318-4",
+          "description": "HER2 [Presence] in Breast cancer specimen by FISH",
+          "row_count": 96
+        },
+        {
+          "vocabulary_id": "LOINC",
+          "code": "85319-2",
+          "description": "HER2 [Presence] in Breast cancer specimen by Immune stain",
+          "row_count": 96
+        }
+      ]
+    },
+    {
+      "domain_table": "procedures",
+      "target_vocabularies": [
+        "SNOMED",
+        "CDT"
+      ],
+      "total_rows": 1818634,
+      "in_scope_rows": 1685160,
+      "out_of_scope_vocab_rows": 133474,
+      "in_scope_unmapped_rows": 3594,
+      "in_scope_unmapped_rate": 0.002133,
+      "distinct_codes": 876,
+      "distinct_in_scope_unmapped_codes": 5,
+      "distinct_out_of_scope_codes": 507,
+      "distinct_mapped_standard_concepts": 363,
+      "out_of_scope_vocabularies": [
+        {
+          "vocabulary_id": "CDT",
+          "distinct_codes": 507,
+          "row_count": 133474
+        }
+      ],
+      "top_in_scope_unmapped_codes": [
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "66348005",
+          "description": "Childbirth",
+          "row_count": 2527
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "68254000",
+          "description": "Removal of intrauterine device",
+          "row_count": 830
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "26763009",
+          "description": "Controlled ventilation procedure and therapy  initiation and management (procedure)",
+          "row_count": 203
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "165355002",
+          "description": "Patient informed - test result (situation)",
+          "row_count": 21
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "409066002",
+          "description": "Education  guidance and counseling (procedure)",
+          "row_count": 13
+        }
+      ]
+    },
+    {
+      "domain_table": "immunizations",
+      "target_vocabularies": [
+        "CVX"
+      ],
+      "total_rows": 172464,
+      "in_scope_rows": 172464,
+      "out_of_scope_vocab_rows": 0,
+      "in_scope_unmapped_rows": 0,
+      "in_scope_unmapped_rate": 0.0,
+      "distinct_codes": 22,
+      "distinct_in_scope_unmapped_codes": 0,
+      "distinct_out_of_scope_codes": 0,
+      "distinct_mapped_standard_concepts": 22,
+      "out_of_scope_vocabularies": [],
+      "top_in_scope_unmapped_codes": []
+    },
+    {
+      "domain_table": "allergies",
+      "target_vocabularies": [
+        "SNOMED",
+        "RxNorm"
+      ],
+      "total_rows": 10324,
+      "in_scope_rows": 10324,
+      "out_of_scope_vocab_rows": 0,
+      "in_scope_unmapped_rows": 0,
+      "in_scope_unmapped_rate": 0.0,
+      "distinct_codes": 22,
+      "distinct_in_scope_unmapped_codes": 0,
+      "distinct_out_of_scope_codes": 0,
+      "distinct_mapped_standard_concepts": 23,
+      "out_of_scope_vocabularies": [],
+      "top_in_scope_unmapped_codes": []
+    },
+    {
+      "domain_table": "devices",
+      "target_vocabularies": [
+        "SNOMED"
+      ],
+      "total_rows": 20391,
+      "in_scope_rows": 20391,
+      "out_of_scope_vocab_rows": 0,
+      "in_scope_unmapped_rows": 1469,
+      "in_scope_unmapped_rate": 0.072042,
+      "distinct_codes": 29,
+      "distinct_in_scope_unmapped_codes": 3,
+      "distinct_out_of_scope_codes": 0,
+      "distinct_mapped_standard_concepts": 26,
+      "out_of_scope_vocabularies": [],
+      "top_in_scope_unmapped_codes": [
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "91537007",
+          "description": "Hospital bed  device (physical object)",
+          "row_count": 1003
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "705406009",
+          "description": "Walker (physical object)",
+          "row_count": 368
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "36965003",
+          "description": "Hemodialysis machine  device (physical object)",
+          "row_count": 98
+        }
+      ]
+    },
+    {
+      "domain_table": "careplans",
+      "target_vocabularies": [
+        "SNOMED"
+      ],
+      "total_rows": 41960,
+      "in_scope_rows": 41960,
+      "out_of_scope_vocab_rows": 0,
+      "in_scope_unmapped_rows": 15427,
+      "in_scope_unmapped_rate": 0.36766,
+      "distinct_codes": 41,
+      "distinct_in_scope_unmapped_codes": 16,
+      "distinct_out_of_scope_codes": 0,
+      "distinct_mapped_standard_concepts": 25,
+      "out_of_scope_vocabularies": [],
+      "top_in_scope_unmapped_codes": [
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "698360004",
+          "description": "Diabetes self management plan",
+          "row_count": 4835
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "773513001",
+          "description": "Physiotherapy care plan (record artifact)",
+          "row_count": 2164
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "736376001",
+          "description": "Infectious disease care plan (record artifact)",
+          "row_count": 1883
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "734163000",
+          "description": "Care plan (record artifact)",
+          "row_count": 1833
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "736285004",
+          "description": "Hyperlipidemia clinical management plan",
+          "row_count": 1260
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "736690008",
+          "description": "Dialysis care plan (record artifact)",
+          "row_count": 967
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "736372004",
+          "description": "Discharge care plan (record artifact)",
+          "row_count": 616
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "736353004",
+          "description": "Inpatient care plan (record artifact)",
+          "row_count": 557
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "412776001",
+          "description": "Chronic obstructive pulmonary disease clinical management plan",
+          "row_count": 339
+        },
+        {
+          "vocabulary_id": "SNOMED",
+          "code": "735984001",
+          "description": "Heart failure self management plan",
+          "row_count": 322
+        }
+      ]
+    }
+  ],
+  "active_dictionary_baseline": {
+    "cohort_active_standard_concepts": 1748,
+    "total_vocab_concepts": 6475735,
+    "total_active_standard_vocab_concepts": 2739081,
+    "search_space_reduction_vs_all_vocab_pct": 99.973,
+    "search_space_reduction_vs_standard_vocab_pct": 99.9362
+  },
+  "vocab_explain_analyze_checks": [
+    {
+      "check_name": "vocab_concept_pg_trgm_gin",
+      "executed_as_role": "clinicalprism_ro",
+      "node_types": [
+        "Limit",
+        "Sort",
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan"
+      ],
+      "index_names": [
+        "idx_concept_name_trgm"
+      ],
+      "expected_index_name": "idx_concept_name_trgm",
+      "matched_expected_index": true,
+      "has_seq_scan": false,
+      "has_index_scan": true,
+      "execution_time_ms": 685.566,
+      "ancestor_concept_id": null,
+      "descendant_count": null
+    },
+    {
+      "check_name": "vocab_concept_synonym_pg_trgm_gin",
+      "executed_as_role": "clinicalprism_ro",
+      "node_types": [
+        "Limit",
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan"
+      ],
+      "index_names": [
+        "idx_concept_synonym_name_trgm"
+      ],
+      "expected_index_name": "idx_concept_synonym_name_trgm",
+      "matched_expected_index": true,
+      "has_seq_scan": false,
+      "has_index_scan": true,
+      "execution_time_ms": 393.019,
+      "ancestor_concept_id": null,
+      "descendant_count": null
+    },
+    {
+      "check_name": "vocab_concept_ancestor_btree",
+      "executed_as_role": "clinicalprism_ro",
+      "node_types": [
+        "Index Only Scan"
+      ],
+      "index_names": [
+        "idx_concept_ancestor_anc_sep_desc"
+      ],
+      "expected_index_name": "idx_concept_ancestor_anc_sep_desc",
+      "matched_expected_index": true,
+      "has_seq_scan": false,
+      "has_index_scan": true,
+      "execution_time_ms": 0.053,
+      "ancestor_concept_id": 201820,
+      "descendant_count": 133
+    }
+  ],
+  "omop_cdm_layer2_indexes_verified_in_pg_indexes": {
+    "idx_condition_concept_date_person": {
+      "tablename": "condition_occurrence",
+      "indexdef": "CREATE INDEX idx_condition_concept_date_person ON omop_cdm.condition_occurrence USING btree (condition_concept_id, condition_start_date, person_id)"
+    },
+    "idx_drug_concept_date_person": {
+      "tablename": "drug_exposure",
+      "indexdef": "CREATE INDEX idx_drug_concept_date_person ON omop_cdm.drug_exposure USING btree (drug_concept_id, drug_exposure_start_date, person_id)"
+    },
+    "idx_measurement_concept_date_person": {
+      "tablename": "measurement",
+      "indexdef": "CREATE INDEX idx_measurement_concept_date_person ON omop_cdm.measurement USING btree (measurement_concept_id, measurement_date, person_id)"
+    },
+    "idx_observation_concept_date_person": {
+      "tablename": "observation",
+      "indexdef": "CREATE INDEX idx_observation_concept_date_person ON omop_cdm.observation USING btree (observation_concept_id, observation_date, person_id)"
+    },
+    "idx_procedure_concept_date_person": {
+      "tablename": "procedure_occurrence",
+      "indexdef": "CREATE INDEX idx_procedure_concept_date_person ON omop_cdm.procedure_occurrence USING btree (procedure_concept_id, procedure_date, person_id)"
+    },
+    "idx_visit_concept_date_person": {
+      "tablename": "visit_occurrence",
+      "indexdef": "CREATE INDEX idx_visit_concept_date_person ON omop_cdm.visit_occurrence USING btree (visit_concept_id, visit_start_date, person_id)"
+    }
+  },
+  "deferred_to_m2_note": "omop_cdm is intentionally initialized empty in M1; populated vocab.concept_ancestor -> omop_cdm.measurement EXPLAIN ANALYZE verification executes in M2 after dbt materializes omop_cdm."
+}

@@ -1,0 +1,299 @@
+{
+  "schema_version": "1.0.0",
+  "audit_id": "dq-audit-m2-0640ab71f4ba",
+  "executed_at": "2026-12-02T05:27:42.701977Z",
+  "manifest_id": "env-manifest-m2-4d00b2f17f9e",
+  "overall_status": "WARN",
+  "kahn_checks": [
+    {
+      "schema_version": "1.0.0",
+      "check_id": "completeness_condition_unmapped_rate",
+      "category": "COMPLETENESS",
+      "description": "Share of omop_cdm.condition_occurrence rows with condition_concept_id = 0 (diagnostic warn if > 1%).",
+      "table_name": "omop_cdm.condition_occurrence",
+      "status": "WARN",
+      "violated_row_count": 3454,
+      "total_row_count": 210177
+    },
+    {
+      "schema_version": "1.0.0",
+      "check_id": "completeness_device_unmapped_rate",
+      "category": "COMPLETENESS",
+      "description": "Share of omop_cdm.device_exposure rows with device_concept_id = 0 (diagnostic warn if > 1%).",
+      "table_name": "omop_cdm.device_exposure",
+      "status": "WARN",
+      "violated_row_count": 1469,
+      "total_row_count": 21422
+    },
+    {
+      "schema_version": "1.0.0",
+      "check_id": "completeness_measurement_unit_populated",
+      "category": "COMPLETENESS",
+      "description": "Numeric omop_cdm.measurement rows missing standard UCUM unit_concept_id (diagnostic warn if missing > 5%).",
+      "table_name": "omop_cdm.measurement",
+      "status": "WARN",
+      "violated_row_count": 745907,
+      "total_row_count": 6460221
+    },
+    {
+      "schema_version": "1.0.0",
+      "check_id": "completeness_observation_unmapped_rate",
+      "category": "COMPLETENESS",
+      "description": "Share of omop_cdm.observation rows with observation_concept_id = 0 (includes Synthea DALY/QALY/QOLS; diagnostic warn if > 1%).",
+      "table_name": "omop_cdm.observation",
+      "status": "WARN",
+      "violated_row_count": 326356,
+      "total_row_count": 4560627
+    },
+    {
+      "schema_version": "1.0.0",
+      "check_id": "conformance_all_persons_have_observation_period",
+      "category": "CONFORMANCE",
+      "description": "Every omop_cdm.person row has at least one omop_cdm.observation_period row (0% missing).",
+      "table_name": "omop_cdm.observation_period",
+      "status": "PASS",
+      "violated_row_count": 0,
+      "total_row_count": 11804
+    },
+    {
+      "schema_version": "1.0.0",
+      "check_id": "conformance_mart_active_concepts_reduction_gt_95pct",
+      "category": "CONFORMANCE",
+      "description": "mart_active_concepts reduces searchable concepts by >95% relative to both total vocab.concept and active standard vocab.concept.",
+      "table_name": "analytics_mart.mart_active_concepts",
+      "status": "PASS",
+      "violated_row_count": 0,
+      "total_row_count": 2739081
+    },
+    {
+      "schema_version": "1.0.0",
+      "check_id": "conformance_mart_dual_key_and_no_zero_concepts",
+      "category": "CONFORMANCE",
+      "description": "All analytics_mart tables exclude primary concept_id = 0 and pair every non-null *_concept_id with a non-null *_name.",
+      "table_name": "analytics_mart.*",
+      "status": "PASS",
+      "violated_row_count": 0,
+      "total_row_count": 16063630
+    },
+    {
+      "schema_version": "1.0.0",
+      "check_id": "conformance_mart_patient_summary_no_disease_flags",
+      "category": "CONFORMANCE",
+      "description": "mart_patient_summary contains zero hardcoded disease boolean flag columns (only is_deceased permitted).",
+      "table_name": "analytics_mart.mart_patient_summary",
+      "status": "PASS",
+      "violated_row_count": 0,
+      "total_row_count": 23
+    },
+    {
+      "schema_version": "1.0.0",
+      "check_id": "conformance_omop_interval_validity",
+      "category": "CONFORMANCE",
+      "description": "Zero rows have end_date < start_date across all OMOP CDM interval and era tables.",
+      "table_name": "omop_cdm.*",
+      "status": "PASS",
+      "violated_row_count": 0,
+      "total_row_count": 3540306
+    },
+    {
+      "schema_version": "1.0.0",
+      "check_id": "conformance_omop_standard_concepts",
+      "category": "CONFORMANCE",
+      "description": "All non-zero primary, value_as, and unit concept_ids across all 7 omop_cdm clinical tables are active standard_concept = S.",
+      "table_name": "omop_cdm.*",
+      "status": "PASS",
+      "violated_row_count": 0,
+      "total_row_count": 16084246
+    },
+    {
+      "schema_version": "1.0.0",
+      "check_id": "plausibility_events_after_death_date",
+      "category": "PLAUSIBILITY",
+      "description": "Clinical event rows across all 7 omop_cdm clinical tables occurring strictly after omop_cdm.death.death_date.",
+      "table_name": "omop_cdm.*",
+      "status": "WARN",
+      "violated_row_count": 5036,
+      "total_row_count": 16084246
+    },
+    {
+      "schema_version": "1.0.0",
+      "check_id": "plausibility_events_outside_observation_period",
+      "category": "PLAUSIBILITY",
+      "description": "Clinical event start dates across all 7 omop_cdm clinical tables falling outside the patient observation_period.",
+      "table_name": "omop_cdm.*",
+      "status": "WARN",
+      "violated_row_count": 5036,
+      "total_row_count": 16084246
+    },
+    {
+      "schema_version": "1.0.0",
+      "check_id": "plausibility_implausible_measurement_values",
+      "category": "PLAUSIBILITY",
+      "description": "Numeric measurements with negative physical values (BP/weight/height/BMI) or HbA1c > 25%.",
+      "table_name": "omop_cdm.measurement",
+      "status": "PASS",
+      "violated_row_count": 0,
+      "total_row_count": 6460221
+    }
+  ],
+  "domain_unmapped_rates": [
+    {
+      "schema_version": "1.0.0",
+      "domain": "Condition",
+      "unmapped_concept_zero_count": 3454,
+      "total_row_count": 210177,
+      "unmapped_rate": 0.016434
+    },
+    {
+      "schema_version": "1.0.0",
+      "domain": "Drug",
+      "unmapped_concept_zero_count": 0,
+      "total_row_count": 1002495,
+      "unmapped_rate": 0.0
+    },
+    {
+      "schema_version": "1.0.0",
+      "domain": "Measurement",
+      "unmapped_concept_zero_count": 0,
+      "total_row_count": 8424676,
+      "unmapped_rate": 0.0
+    },
+    {
+      "schema_version": "1.0.0",
+      "domain": "Procedure",
+      "unmapped_concept_zero_count": 3594,
+      "total_row_count": 961853,
+      "unmapped_rate": 0.003737
+    },
+    {
+      "schema_version": "1.0.0",
+      "domain": "Observation",
+      "unmapped_concept_zero_count": 326356,
+      "total_row_count": 4560627,
+      "unmapped_rate": 0.071559
+    },
+    {
+      "schema_version": "1.0.0",
+      "domain": "Device",
+      "unmapped_concept_zero_count": 1469,
+      "total_row_count": 21422,
+      "unmapped_rate": 0.068574
+    },
+    {
+      "schema_version": "1.0.0",
+      "domain": "Visit",
+      "unmapped_concept_zero_count": 0,
+      "total_row_count": 902996,
+      "unmapped_rate": 0.0
+    }
+  ],
+  "domain_unit_completeness_rates": [
+    {
+      "schema_version": "1.0.0",
+      "domain": "Measurement",
+      "unit_populated_count": 5714314,
+      "total_row_count": 6460221,
+      "completeness_rate": 0.884538
+    },
+    {
+      "schema_version": "1.0.0",
+      "domain": "Observation",
+      "unit_populated_count": 215232,
+      "total_row_count": 859053,
+      "completeness_rate": 0.250546
+    }
+  ],
+  "caveats": [
+    {
+      "schema_version": "1.0.0",
+      "caveat_id": "cdt_dental_procedures_excluded",
+      "severity": "WARN",
+      "domain": "Procedure",
+      "message": "133,474 out-of-scope CDT dental procedure rows from synthea_raw.procedures are excluded in M2 staging because CDT is not in the licensed Athena bundle."
+    },
+    {
+      "schema_version": "1.0.0",
+      "caveat_id": "careplans_excluded_from_omop",
+      "severity": "WARN",
+      "domain": "Observation",
+      "message": "41,960 Synthea careplans rows are excluded from omop_cdm/analytics_mart because Synthea careplan artifacts have no standard OMOP CDM v5.4 clinical table."
+    },
+    {
+      "schema_version": "1.0.0",
+      "caveat_id": "synthea_daly_qaly_qols_unmapped",
+      "severity": "WARN",
+      "domain": "Observation",
+      "message": "322,848 synthetic Synthea DALY/QALY/QOLS rows and 3,508 remaining unmapped LOINC observation rows are retained in omop_cdm.observation with observation_concept_id = 0 for C2 auditing and excluded from analytics_mart.mart_observations."
+    },
+    {
+      "schema_version": "1.0.0",
+      "caveat_id": "episode_and_note_routed_to_observation",
+      "severity": "WARN",
+      "domain": "Observation",
+      "message": "286 Episode/Note-domain mapped records (e.g., Remission and clinical note LOINC codes) are routed into omop_cdm.observation for completeness."
+    },
+    {
+      "schema_version": "1.0.0",
+      "caveat_id": "device_unmapped_snomed_objects",
+      "severity": "WARN",
+      "domain": "Device",
+      "message": "1,469 unmapped SNOMED physical-object device rows remain device_concept_id = 0 in omop_cdm.device_exposure."
+    },
+    {
+      "schema_version": "1.0.0",
+      "caveat_id": "measurement_zero_unmapped_domain_routing",
+      "severity": "PASS",
+      "domain": "Measurement",
+      "message": "omop_cdm.measurement reports 0.0% unmapped rows because unmapped LOINC synthea_raw.observations rows lack a Measurement target domain_id and default into omop_cdm.observation."
+    },
+    {
+      "schema_version": "1.0.0",
+      "caveat_id": "measurement_reference_range_sparsity",
+      "severity": "WARN",
+      "domain": "Measurement",
+      "message": "Synthea v3.3.0 CSV exports omit numeric reference ranges (range_low/range_high); abnormal_range_flag in mart_measurements defaults to UNKNOWN."
+    },
+    {
+      "schema_version": "1.0.0",
+      "caveat_id": "warn_completeness_condition_unmapped_rate",
+      "severity": "WARN",
+      "domain": "Condition",
+      "message": "Diagnostic check completeness_condition_unmapped_rate flagged 3454 of 210177 rows (Share of omop_cdm.condition_occurrence rows with condition_concept_id = 0 (diagnostic warn if > 1%).)"
+    },
+    {
+      "schema_version": "1.0.0",
+      "caveat_id": "warn_completeness_device_unmapped_rate",
+      "severity": "WARN",
+      "domain": "Device",
+      "message": "Diagnostic check completeness_device_unmapped_rate flagged 1469 of 21422 rows (Share of omop_cdm.device_exposure rows with device_concept_id = 0 (diagnostic warn if > 1%).)"
+    },
+    {
+      "schema_version": "1.0.0",
+      "caveat_id": "warn_completeness_measurement_unit_populated",
+      "severity": "WARN",
+      "domain": "Measurement",
+      "message": "Diagnostic check completeness_measurement_unit_populated flagged 745907 of 6460221 rows (Numeric omop_cdm.measurement rows missing standard UCUM unit_concept_id (diagnostic warn if missing > 5%).)"
+    },
+    {
+      "schema_version": "1.0.0",
+      "caveat_id": "warn_completeness_observation_unmapped_rate",
+      "severity": "WARN",
+      "domain": "Observation",
+      "message": "Diagnostic check completeness_observation_unmapped_rate flagged 326356 of 4560627 rows (Share of omop_cdm.observation rows with observation_concept_id = 0 (includes Synthea DALY/QALY/QOLS; diagnostic warn if > 1%).)"
+    },
+    {
+      "schema_version": "1.0.0",
+      "caveat_id": "warn_plausibility_events_after_death_date",
+      "severity": "WARN",
+      "domain": null,
+      "message": "Diagnostic check plausibility_events_after_death_date flagged 5036 of 16084246 rows (Clinical event rows across all 7 omop_cdm clinical tables occurring strictly after omop_cdm.death.death_date.)"
+    },
+    {
+      "schema_version": "1.0.0",
+      "caveat_id": "warn_plausibility_events_outside_observation_period",
+      "severity": "WARN",
+      "domain": null,
+      "message": "Diagnostic check plausibility_events_outside_observation_period flagged 5036 of 16084246 rows (Clinical event start dates across all 7 omop_cdm clinical tables falling outside the patient observation_period.)"
+    }
+  ]
+}

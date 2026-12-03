@@ -1,0 +1,539 @@
+"""Thread-safe headless service coordinating orchestrator, turn ledger, CSV, and M6 loader."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import csv
+import io
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, TypeVar
+
+from desktop_ui.demo_fixtures import DEMO_PRESETS, DemoOrchestratorAdapter
+from desktop_ui.m6_evidence_loader import (
+    DEFAULT_M6_ARTIFACT_ROOT,
+    ArtifactParseError,
+    ForbiddenArtifactPathError,
+    M6EvidenceLoader,
+    resolve_local_plotly_asset,
+)
+from desktop_ui.m6_receipt_snapshot import FROZEN_MANIFEST_ID
+from desktop_ui.models import (
+    HealthPayload,
+    M6RunDescriptor,
+    M6RunPayload,
+    SessionSummary,
+    Tier2Payload,
+    Tier3Payload,
+    TimelineNode,
+    TurnViewPayload,
+    build_logic_summary,
+    compute_sql_retry_diffs,
+    derive_follow_up_chips,
+    extract_explain_operators,
+)
+from desktop_ui.turn_ledger import (
+    InMemoryTurnLedger,
+    SQLiteTurnLedger,
+    StoredTurnRecord,
+    TurnLedger,
+    utc_now_iso,
+)
+from engine.contracts import CacheMode, DQAuditSummary, DQCaveat, ResponseStatus
+from engine.orchestrator import (
+    ClinicalPrismOrchestrator,
+    ConversationalOperation,
+    OrchestratorTurnRequest,
+    OrchestratorTurnResult,
+    SQLiteSessionStore,
+    load_dq_audit_summary,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_DESKTOP_CACHE_DIR = REPO_ROOT / ".cache" / "desktop_ui"
+DEFAULT_SESSION_DB_PATH = DEFAULT_DESKTOP_CACHE_DIR / "sessions.sqlite3"
+DEFAULT_LEDGER_DB_PATH = DEFAULT_DESKTOP_CACHE_DIR / "ui_ledger.sqlite3"
+DEFAULT_PLOTLY_LOCAL_PATH = DEFAULT_DESKTOP_CACHE_DIR / "plotly.min.js"
+
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_T = TypeVar("_T")
+
+
+class InputValidationError(ValueError):
+    """Raised on invalid client input parameters (maps to HTTP 400)."""
+
+
+class NotFoundError(LookupError):
+    """Raised when a requested session, turn, CSV scope, or M6 run is missing (maps to HTTP 404)."""
+
+
+@dataclass(frozen=True, slots=True)
+class DesktopUIServiceConfig:
+    """Configuration for DesktopUIService runtime mode and local storage paths."""
+
+    mode: Literal["live", "demo"] = "live"
+    session_db_path: Path | None = DEFAULT_SESSION_DB_PATH
+    ledger_db_path: Path | None = DEFAULT_LEDGER_DB_PATH
+    m6_artifacts_dir: Path | None = DEFAULT_M6_ARTIFACT_ROOT
+    plotly_local_path: Path = DEFAULT_PLOTLY_LOCAL_PATH
+    local_files_only: bool = True
+
+
+def _validate_session_id(session_id: str) -> str:
+    if not _SESSION_ID_RE.match(session_id):
+        raise InputValidationError("session_id must match ^[A-Za-z0-9._-]{1,64}$.")
+    return session_id
+
+
+def _validate_user_query(user_query: str) -> str:
+    cleaned = user_query.strip()
+    if not cleaned:
+        raise InputValidationError("user_query must be a non-empty string.")
+    if len(cleaned) > 4000:
+        raise InputValidationError("user_query exceeds maximum length of 4000 characters.")
+    return cleaned
+
+
+def _validate_positive_seq(value: int, name: str = "state_version") -> int:
+    if isinstance(value, bool) or value < 1:
+        raise InputValidationError(f"{name} must be an integer >= 1.")
+    return int(value)
+
+
+def _format_csv_cell(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+class DesktopUIService:
+    """Thread-safe facade over ClinicalPrismOrchestrator (or DemoOrchestratorAdapter)."""
+
+    def __init__(self, config: DesktopUIServiceConfig | None = None) -> None:
+        self._config = config or DesktopUIServiceConfig()
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="clinicalprism-orch",
+        )
+        self._orchestrator: ClinicalPrismOrchestrator | DemoOrchestratorAdapter | None = None
+        self._cached_dq_summary: DQAuditSummary | None = load_dq_audit_summary()
+        if self._config.mode == "demo":
+            self._ledger: TurnLedger = (
+                SQLiteTurnLedger(self._config.ledger_db_path)
+                if self._config.ledger_db_path is not None
+                else InMemoryTurnLedger()
+            )
+        else:
+            ledger_path = self._config.ledger_db_path or DEFAULT_LEDGER_DB_PATH
+            self._ledger = SQLiteTurnLedger(ledger_path)
+        self._m6_loader = M6EvidenceLoader(self._config.m6_artifacts_dir)
+
+    @property
+    def mode(self) -> Literal["live", "demo"]:
+        return self._config.mode
+
+    @property
+    def plotly_local_path(self) -> Path:
+        return self._config.plotly_local_path
+
+    def _run_on_worker(self, fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+        future = self._executor.submit(fn, *args, **kwargs)
+        return future.result()
+
+    def _get_orchestrator_on_worker(
+        self,
+    ) -> ClinicalPrismOrchestrator | DemoOrchestratorAdapter:
+        if self._orchestrator is None:
+            if self._config.mode == "demo":
+                self._orchestrator = DemoOrchestratorAdapter()
+            else:
+                sess_path = self._config.session_db_path or DEFAULT_SESSION_DB_PATH
+                self._orchestrator = ClinicalPrismOrchestrator(
+                    session_store=SQLiteSessionStore(sess_path),
+                    local_files_only=self._config.local_files_only,
+                )
+        return self._orchestrator
+
+    def _dq_summary(self) -> DQAuditSummary | None:
+        return self._cached_dq_summary
+
+    def _build_timeline(self, session_id: str) -> tuple[TimelineNode, ...]:
+        records = self._ledger.list_turns(session_id)
+        if not records:
+            return ()
+        latest_turn_seq = records[-1].turn_seq
+        c5_versions = [
+            r.c5_state_version
+            for r in records
+            if r.advances_c5_state and r.c5_state_version is not None
+        ]
+        latest_c5_head = max(c5_versions) if c5_versions else None
+        nodes: list[TimelineNode] = []
+        for rec in records:
+            c5 = rec.response_envelope.telemetry.cohort_state
+            c5_ver = rec.c5_state_version
+            parent_c5 = rec.parent_c5_version
+            is_branch = (
+                rec.advances_c5_state
+                and parent_c5 is not None
+                and c5_ver is not None
+                and parent_c5 != c5_ver - 1
+            )
+            can_rollback = rec.advances_c5_state and c5_ver is not None
+            if rec.advances_c5_state and c5 is not None:
+                diff_summary = c5.turn_diff_summary
+            elif (
+                rec.routing is not None
+                and rec.routing.operation == ConversationalOperation.EXPLAIN_PRIOR
+            ):
+                diff_summary = (
+                    f"Read-only EXPLAIN_PRIOR inspection (active C5=v{c5.state_version})"
+                    if c5 is not None
+                    else "Read-only EXPLAIN_PRIOR inspection"
+                )
+            else:
+                diff_summary = f"Non-advancing turn ({rec.response_envelope.status.value})"
+
+            nodes.append(
+                TimelineNode(
+                    turn_seq=rec.turn_seq,
+                    c5_state_version=c5_ver,
+                    parent_c5_version=parent_c5,
+                    advances_c5_state=rec.advances_c5_state,
+                    is_branch_from=parent_c5 if is_branch else None,
+                    is_active_head=(rec.turn_seq == latest_turn_seq),
+                    is_active_c5_head=(
+                        rec.advances_c5_state
+                        and c5_ver is not None
+                        and latest_c5_head is not None
+                        and c5_ver == latest_c5_head
+                    ),
+                    can_rollback=can_rollback,
+                    turn_index=rec.turn_index,
+                    user_query=rec.user_query,
+                    status=rec.response_envelope.status,
+                    turn_diff_summary=diff_summary,
+                    inclusion_count=len(c5.inclusion_criteria) if c5 is not None else 0,
+                    exclusion_count=len(c5.exclusion_criteria) if c5 is not None else 0,
+                    arm_count=len(c5.comparison_arms) if c5 is not None else 0,
+                    created_at=rec.created_at,
+                )
+            )
+        return tuple(nodes)
+
+    def _build_turn_payload(
+        self,
+        record: StoredTurnRecord,
+        *,
+        is_historical_view: bool,
+    ) -> TurnViewPayload:
+        env = record.response_envelope
+        dq_summary = self._dq_summary()
+        dq_details: tuple[DQCaveat, ...] = ()
+        if dq_summary is not None and env.telemetry.dq_caveat_refs:
+            ref_set = set(env.telemetry.dq_caveat_refs)
+            dq_details = tuple(c for c in dq_summary.caveats if c.caveat_id in ref_set)
+
+        preview_count = len(env.structured_evidence.preview_rows)
+        full_count = record.tabular_result.row_count if record.tabular_result is not None else 0
+        has_full_csv = record.tabular_result is not None and full_count > 0
+
+        timeline = self._build_timeline(record.session_id)
+        tier2 = Tier2Payload(
+            logic_summary=build_logic_summary(record.routing, record.query_plan, env),
+            routing=record.routing,
+            query_plan=record.query_plan,
+            timeline=timeline,
+        )
+        tier3 = Tier3Payload(
+            stage_waterfall=record.stage_waterfall,
+            sql_retry_diffs=compute_sql_retry_diffs(env.telemetry.sql_receipts),
+            explain_operators=extract_explain_operators(record.attempt_diagnostics),
+            attempt_diagnostics=record.attempt_diagnostics,
+            dq_caveat_details=dq_details,
+            has_full_csv=has_full_csv,
+            full_row_count=full_count,
+            preview_row_count=preview_count,
+        )
+        return TurnViewPayload(
+            session_id=record.session_id,
+            turn_seq=record.turn_seq,
+            c5_state_version=record.c5_state_version,
+            parent_c5_version=record.parent_c5_version,
+            advances_c5_state=record.advances_c5_state,
+            turn_index=record.turn_index,
+            user_query=record.user_query,
+            created_at=record.created_at,
+            is_historical_view=is_historical_view,
+            c9=env,
+            follow_up_chips=derive_follow_up_chips(env),
+            tier2=tier2,
+            tier3=tier3,
+        )
+
+    def _execute_turn_on_worker(
+        self,
+        *,
+        session_id: str,
+        user_query: str,
+        cache_mode: CacheMode,
+        explicit_operation: ConversationalOperation | None,
+        target_undo_version: int | None,
+    ) -> TurnViewPayload:
+        orch = self._get_orchestrator_on_worker()
+        prior_c5_ver = self._ledger.get_latest_c5_version(session_id)
+        turn_index = self._ledger.next_turn_index(session_id)
+        req = OrchestratorTurnRequest(
+            session_id=session_id,
+            user_query=user_query,
+            turn_index=turn_index,
+            cache_mode=cache_mode,
+            explicit_operation=explicit_operation,
+            target_undo_version=target_undo_version,
+        )
+        turn_res: OrchestratorTurnResult = orch.run_turn(req)
+        if turn_res.response_envelope is None:
+            raise RuntimeError("Orchestrator returned empty response_envelope.")
+
+        c5 = turn_res.response_envelope.telemetry.cohort_state
+        is_explain = (
+            turn_res.routing is not None
+            and turn_res.routing.operation == ConversationalOperation.EXPLAIN_PRIOR
+        )
+        is_success = turn_res.response_envelope.status in (
+            ResponseStatus.SUCCESS,
+            ResponseStatus.SUCCESS_WITH_CAVEATS,
+        )
+        advances_c5 = bool(
+            c5 is not None
+            and is_success
+            and not is_explain
+            and (prior_c5_ver is None or c5.state_version > prior_c5_ver)
+        )
+        c5_ver = c5.state_version if c5 is not None else None
+        parent_c5_ver = c5.parent_version if (advances_c5 and c5 is not None) else None
+        turn_seq = self._ledger.next_turn_seq(session_id)
+
+        record = StoredTurnRecord(
+            session_id=session_id,
+            turn_seq=turn_seq,
+            c5_state_version=c5_ver,
+            parent_c5_version=parent_c5_ver,
+            advances_c5_state=advances_c5,
+            turn_index=turn_index,
+            user_query=user_query,
+            created_at=utc_now_iso(),
+            response_envelope=turn_res.response_envelope,
+            routing=turn_res.routing,
+            query_plan=turn_res.query_plan,
+            stage_waterfall=turn_res.stage_waterfall,
+            attempt_diagnostics=turn_res.attempt_diagnostics,
+            tabular_result=turn_res.tabular_result,
+        )
+        self._ledger.save_turn(record)
+        return self._build_turn_payload(record, is_historical_view=False)
+
+    def _undo_to_version_on_worker(
+        self,
+        *,
+        session_id: str,
+        target_c5_version: int,
+        cache_mode: CacheMode,
+    ) -> TurnViewPayload:
+        target_rec = self._ledger.get_turn_by_c5_version(session_id, target_c5_version)
+        if target_rec is None:
+            raise NotFoundError(
+                f"Rollback-eligible C5 version v{target_c5_version} not found for '{session_id}'."
+            )
+        latest_c5_ver = self._ledger.get_latest_c5_version(session_id)
+        if latest_c5_ver is not None and target_c5_version >= latest_c5_ver:
+            raise InputValidationError(
+                f"Target version v{target_c5_version} must be < active C5 head v{latest_c5_ver}."
+            )
+        return self._execute_turn_on_worker(
+            session_id=session_id,
+            user_query=target_rec.user_query,
+            cache_mode=cache_mode,
+            explicit_operation=ConversationalOperation.UNDO_STEP,
+            target_undo_version=target_c5_version,
+        )
+
+    def submit_turn(
+        self,
+        session_id: str,
+        user_query: str,
+        *,
+        cache_mode: CacheMode = CacheMode.WARM,
+        explicit_operation: ConversationalOperation | None = None,
+    ) -> TurnViewPayload:
+        """Execute a serialized orchestrator turn and persist it in the UI TurnLedger."""
+        sid = _validate_session_id(session_id)
+        query = _validate_user_query(user_query)
+        return self._run_on_worker(
+            self._execute_turn_on_worker,
+            session_id=sid,
+            user_query=query,
+            cache_mode=cache_mode,
+            explicit_operation=explicit_operation,
+            target_undo_version=None,
+        )
+
+    def undo_to_version(
+        self,
+        session_id: str,
+        target_c5_version: int,
+        *,
+        cache_mode: CacheMode = CacheMode.WARM,
+    ) -> TurnViewPayload:
+        """Execute atomic 1-click UNDO_STEP rollback & branch from target_c5_version."""
+        sid = _validate_session_id(session_id)
+        t_ver = _validate_positive_seq(target_c5_version, "target_version")
+        return self._run_on_worker(
+            self._undo_to_version_on_worker,
+            session_id=sid,
+            target_c5_version=t_ver,
+            cache_mode=cache_mode,
+        )
+
+    def health(self) -> HealthPayload:
+        """Return server capability and health status."""
+        dq = self._dq_summary()
+        manifest_id = dq.manifest_id if dq is not None else FROZEN_MANIFEST_ID
+        try:
+            resolve_local_plotly_asset(self._config.plotly_local_path)
+            plotly_ok = True
+        except (FileNotFoundError, ForbiddenArtifactPathError, OSError):
+            plotly_ok = False
+        return HealthPayload(
+            status="ok",
+            mode=self._config.mode,
+            manifest_id=manifest_id,
+            plotly_local_available=plotly_ok,
+            demo_presets=DEMO_PRESETS,
+        )
+
+    def list_sessions(self) -> tuple[SessionSummary, ...]:
+        return self._ledger.list_sessions()
+
+    def get_timeline(
+        self, session_id: str
+    ) -> tuple[int | None, int | None, tuple[TimelineNode, ...]]:
+        sid = _validate_session_id(session_id)
+        nodes = self._build_timeline(sid)
+        if not nodes:
+            return None, None, ()
+        head_turn_seq = nodes[-1].turn_seq
+        c5_vers = [
+            n.c5_state_version
+            for n in nodes
+            if n.advances_c5_state and n.c5_state_version is not None
+        ]
+        head_c5_ver = max(c5_vers) if c5_vers else None
+        return head_turn_seq, head_c5_ver, nodes
+
+    def get_turn_detail(self, session_id: str, turn_seq: int) -> TurnViewPayload:
+        """Read-only inspection of a historical or active turn by turn_seq (never mutates state)."""
+        sid = _validate_session_id(session_id)
+        seq = _validate_positive_seq(turn_seq, "turn_seq")
+        rec = self._ledger.get_turn(sid, seq)
+        if rec is None:
+            raise NotFoundError(f"Turn #{seq} not found for session '{sid}'.")
+        latest = self._ledger.get_latest_turn(sid)
+        is_hist = latest is not None and rec.turn_seq != latest.turn_seq
+        return self._build_turn_payload(rec, is_historical_view=is_hist)
+
+    def render_csv(
+        self,
+        session_id: str,
+        turn_seq: int,
+        *,
+        scope: str = "preview",
+    ) -> tuple[str, bytes]:
+        """Generate RFC 4180 UTF-8 CSV from C9 preview_rows or cached full tabular_result."""
+        sid = _validate_session_id(session_id)
+        seq = _validate_positive_seq(turn_seq, "turn_seq")
+        if scope not in ("preview", "full"):
+            raise InputValidationError("CSV scope must be 'preview' or 'full'.")
+
+        rec = self._ledger.get_turn(sid, seq)
+        if rec is None:
+            raise NotFoundError(f"Turn #{seq} not found for session '{sid}'.")
+
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator="\r\n")
+
+        if scope == "preview":
+            preview_rows = rec.response_envelope.structured_evidence.preview_rows
+            profile = rec.response_envelope.structured_evidence.dataframe_profile
+            if preview_rows:
+                cols = list(preview_rows[0].keys())
+                writer.writerow(cols)
+                for row in preview_rows:
+                    writer.writerow([_format_csv_cell(row.get(c)) for c in cols])
+            elif profile is not None and profile.columns:
+                writer.writerow([c.name for c in profile.columns])
+            else:
+                raise NotFoundError(f"No Block 2 preview table rows available for {sid} t{seq}.")
+        else:
+            tab = rec.tabular_result
+            if tab is None or not tab.column_names:
+                raise NotFoundError(f"Full tabular result is unavailable for {sid} t{seq}.")
+            writer.writerow(list(tab.column_names))
+            for row in tab.rows:
+                writer.writerow([_format_csv_cell(cell) for cell in row])
+
+        filename = f"clinicalprism_{sid}_t{seq}_{scope}.csv"
+        return filename, buf.getvalue().encode("utf-8")
+
+    def get_dq_audit(self) -> DQAuditSummary | None:
+        return self._dq_summary()
+
+    def list_m6_runs(self) -> tuple[Path, tuple[M6RunDescriptor, ...]]:
+        return self._m6_loader.artifact_root, self._m6_loader.list_runs()
+
+    def get_m6_run(
+        self,
+        run_id: str,
+        *,
+        c10_file: str | None = None,
+        limit: int = 50,
+    ) -> M6RunPayload:
+        if not _RUN_ID_RE.match(run_id):
+            raise InputValidationError("Invalid run_id format.")
+        try:
+            return self._m6_loader.load_run(run_id, c10_file=c10_file, limit=limit)
+        except (ForbiddenArtifactPathError, ArtifactParseError):
+            raise
+        except FileNotFoundError as exc:
+            raise NotFoundError(str(exc)) from exc
+        except ValueError as exc:
+            raise InputValidationError(str(exc)) from exc
+
+    def close(self) -> None:
+        def _close_orch() -> None:
+            if self._orchestrator is not None:
+                self._orchestrator.close()
+                self._orchestrator = None
+
+        try:
+            self._run_on_worker(_close_orch)
+        finally:
+            self._executor.shutdown(wait=True)
+            self._ledger.close()
+
+
+__all__ = [
+    "DEFAULT_DESKTOP_CACHE_DIR",
+    "DEFAULT_LEDGER_DB_PATH",
+    "DEFAULT_PLOTLY_LOCAL_PATH",
+    "DEFAULT_SESSION_DB_PATH",
+    "DesktopUIService",
+    "DesktopUIServiceConfig",
+    "InputValidationError",
+    "NotFoundError",
+]

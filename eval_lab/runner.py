@@ -470,15 +470,15 @@ class EvaluationRunner:
             cache_misses=total_misses,
         )
 
-    def run_champion_3x(
+    def run_champion_passes(
         self,
         suite: BenchmarkSuite,
         *,
         workspace: RunIsolationWorkspace,
         repeats: int = 3,
         shared_resolver: Any | None = None,
-    ) -> tuple[ChampionVarianceSummary, SingleArmRunResult, SingleArmRunResult]:
-        """Execute Champion repeats (Pass 1 COLD -> Passes 2..N WARM)."""
+    ) -> tuple[ChampionVarianceSummary, tuple[SingleArmRunResult, ...]]:
+        """Execute Champion repeats (Pass 0 COLD -> Passes 1..N-1 WARM) and return all passes."""
         if repeats < 1:
             raise ValueError("repeats must be >= 1.")
         champ_spec = get_champion_arm_spec(AblationId.A1)
@@ -528,6 +528,23 @@ class EvaluationRunner:
         workspace.artifact_path("champion_variance_summary.json").write_text(
             summary.model_dump_json(indent=2) + "\n",
             encoding="utf-8",
+        )
+        return summary, tuple(pass_runs)
+
+    def run_champion_3x(
+        self,
+        suite: BenchmarkSuite,
+        *,
+        workspace: RunIsolationWorkspace,
+        repeats: int = 3,
+        shared_resolver: Any | None = None,
+    ) -> tuple[ChampionVarianceSummary, SingleArmRunResult, SingleArmRunResult]:
+        """Execute Champion repeats (Pass 1 COLD -> Passes 2..N WARM)."""
+        summary, pass_runs = self.run_champion_passes(
+            suite,
+            workspace=workspace,
+            repeats=repeats,
+            shared_resolver=shared_resolver,
         )
         return summary, pass_runs[0], pass_runs[-1]
 

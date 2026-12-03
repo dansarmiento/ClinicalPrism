@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -27,6 +28,7 @@ from engine.contracts import (
 from engine.orchestrator.router import TurnDirective
 from engine.orchestrator.types import (
     AnalyticalQueryPlan,
+    AttemptDiagnostic,
     ConversationalOperation,
     IntentRoutingDecision,
 )
@@ -47,6 +49,9 @@ class PriorTurnSnapshot(StrictContractModel):
     sql_receipts: tuple[SQLSafetyExecutionReceipt, ...] = ()
     query_plan: AnalyticalQueryPlan | None = None
     routing: IntentRoutingDecision
+    outcome_concept_set: ConceptSetContract | None = None
+    attempt_diagnostics: tuple[AttemptDiagnostic, ...] = ()
+    user_query: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +66,7 @@ class Stage2TransitionResult:
     newly_resolved_count: int = 0
     reused_locked_count: int = 0
     prior_snapshot_for_explain: PriorTurnSnapshot | None = None
+    restored_snapshot_for_undo: PriorTurnSnapshot | None = None
 
 
 @runtime_checkable
@@ -149,38 +155,43 @@ class SQLiteSessionStore:
     def __init__(self, db_path: Path | None) -> None:
         self._db_path = db_path
         self._conn: sqlite3.Connection | None = None
+        self._lock = threading.RLock()
+        self._closed = False
 
     def _ensure_conn(self) -> sqlite3.Connection | None:
-        if self._db_path is None:
-            return None
-        if self._conn is not None:
-            return self._conn
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self._db_path)
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS session_snapshots (
-                session_id TEXT NOT NULL,
-                state_version INTEGER NOT NULL,
-                snapshot_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                PRIMARY KEY (session_id, state_version)
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("SQLiteSessionStore is closed.")
+            if self._db_path is None:
+                return None
+            if self._conn is not None:
+                return self._conn
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(self._db_path, check_same_thread=False)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS session_snapshots (
+                    session_id TEXT NOT NULL,
+                    state_version INTEGER NOT NULL,
+                    snapshot_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (session_id, state_version)
+                )
+                """
             )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS session_concept_sets (
-                session_id TEXT NOT NULL,
-                concept_set_id TEXT NOT NULL,
-                contract_json TEXT NOT NULL,
-                PRIMARY KEY (session_id, concept_set_id)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS session_concept_sets (
+                    session_id TEXT NOT NULL,
+                    concept_set_id TEXT NOT NULL,
+                    contract_json TEXT NOT NULL,
+                    PRIMARY KEY (session_id, concept_set_id)
+                )
+                """
             )
-            """
-        )
-        conn.commit()
-        self._conn = conn
-        return conn
+            conn.commit()
+            self._conn = conn
+            return conn
 
     def get_latest_state(self, session_id: str) -> SessionCohortState | None:
         snap = self.get_latest_turn_snapshot(session_id)
@@ -191,91 +202,102 @@ class SQLiteSessionStore:
         return snap.cohort_state if snap is not None else None
 
     def list_versions(self, session_id: str) -> tuple[SessionCohortState, ...]:
-        conn = self._ensure_conn()
-        if conn is None:
-            return ()
-        rows = conn.execute(
-            "SELECT snapshot_json FROM session_snapshots WHERE session_id = ? "
-            "ORDER BY state_version ASC",
-            (session_id,),
-        ).fetchall()
-        return tuple(PriorTurnSnapshot.model_validate_json(row[0]).cohort_state for row in rows)
+        with self._lock:
+            conn = self._ensure_conn()
+            if conn is None:
+                return ()
+            rows = conn.execute(
+                "SELECT snapshot_json FROM session_snapshots WHERE session_id = ? "
+                "ORDER BY state_version ASC",
+                (session_id,),
+            ).fetchall()
+            return tuple(PriorTurnSnapshot.model_validate_json(row[0]).cohort_state for row in rows)
 
     def save_turn_snapshot(self, session_id: str, snapshot: PriorTurnSnapshot) -> None:
-        conn = self._ensure_conn()
-        if conn is None:
-            return
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO session_snapshots
-                (session_id, state_version, snapshot_json, created_at)
-            VALUES (?, ?, ?, ?)
-            """,
-            (
-                session_id,
-                snapshot.state_version,
-                snapshot.model_dump_json(),
-                datetime.now(UTC).isoformat(),
-            ),
-        )
-        conn.commit()
+        with self._lock:
+            conn = self._ensure_conn()
+            if conn is None:
+                return
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO session_snapshots
+                    (session_id, state_version, snapshot_json, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    session_id,
+                    snapshot.state_version,
+                    snapshot.model_dump_json(),
+                    datetime.now(UTC).isoformat(),
+                ),
+            )
+            conn.commit()
 
     def get_turn_snapshot(self, session_id: str, state_version: int) -> PriorTurnSnapshot | None:
-        conn = self._ensure_conn()
-        if conn is None:
-            return None
-        row = conn.execute(
-            "SELECT snapshot_json FROM session_snapshots "
-            "WHERE session_id = ? AND state_version = ?",
-            (session_id, state_version),
-        ).fetchone()
-        if row is None:
-            return None
-        return PriorTurnSnapshot.model_validate_json(row[0])
+        with self._lock:
+            conn = self._ensure_conn()
+            if conn is None:
+                return None
+            row = conn.execute(
+                "SELECT snapshot_json FROM session_snapshots "
+                "WHERE session_id = ? AND state_version = ?",
+                (session_id, state_version),
+            ).fetchone()
+            if row is None:
+                return None
+            return PriorTurnSnapshot.model_validate_json(row[0])
 
     def get_latest_turn_snapshot(self, session_id: str) -> PriorTurnSnapshot | None:
-        conn = self._ensure_conn()
-        if conn is None:
-            return None
-        row = conn.execute(
-            "SELECT snapshot_json FROM session_snapshots "
-            "WHERE session_id = ? ORDER BY state_version DESC LIMIT 1",
-            (session_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        return PriorTurnSnapshot.model_validate_json(row[0])
+        with self._lock:
+            conn = self._ensure_conn()
+            if conn is None:
+                return None
+            row = conn.execute(
+                "SELECT snapshot_json FROM session_snapshots "
+                "WHERE session_id = ? ORDER BY state_version DESC LIMIT 1",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return PriorTurnSnapshot.model_validate_json(row[0])
 
     def get_locked_concept_sets(self, session_id: str) -> dict[str, ConceptSetContract]:
-        conn = self._ensure_conn()
-        if conn is None:
-            return {}
-        rows = conn.execute(
-            "SELECT concept_set_id, contract_json FROM session_concept_sets WHERE session_id = ?",
-            (session_id,),
-        ).fetchall()
-        return {str(cid): ConceptSetContract.model_validate_json(payload) for cid, payload in rows}
+        with self._lock:
+            conn = self._ensure_conn()
+            if conn is None:
+                return {}
+            rows = conn.execute(
+                "SELECT concept_set_id, contract_json FROM session_concept_sets "
+                "WHERE session_id = ?",
+                (session_id,),
+            ).fetchall()
+            return {
+                str(cid): ConceptSetContract.model_validate_json(payload) for cid, payload in rows
+            }
 
     def lock_concept_sets(
         self, session_id: str, concept_sets: Sequence[ConceptSetContract]
     ) -> None:
-        conn = self._ensure_conn()
-        if conn is None or not concept_sets:
-            return
-        conn.executemany(
-            """
-            INSERT OR REPLACE INTO session_concept_sets
-                (session_id, concept_set_id, contract_json)
-            VALUES (?, ?, ?)
-            """,
-            [(session_id, cs.concept_set_id, cs.model_dump_json()) for cs in concept_sets],
-        )
-        conn.commit()
+        with self._lock:
+            conn = self._ensure_conn()
+            if conn is None or not concept_sets:
+                return
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO session_concept_sets
+                    (session_id, concept_set_id, contract_json)
+                VALUES (?, ?, ?)
+                """,
+                [(session_id, cs.concept_set_id, cs.model_dump_json()) for cs in concept_sets],
+            )
+            conn.commit()
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        with self._lock:
+            self._closed = True
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
 
 
 def _find_locked_match(
@@ -476,17 +498,25 @@ class SessionCohortStateManager:
                     f"{len(target_state.exclusion_criteria)} exclusion criteria)."
                 ),
             )
-            restored_c4s = tuple(
+            restored_c4s = [
                 locked_registry[cid]
                 for cid in restored_state.active_concept_set_ids
                 if cid in locked_registry
-            )
+            ]
+            active_c4s = tuple(restored_c4s) if restored_c4s else target_snap.concept_sets
+            if target_snap.outcome_concept_set is not None and all(
+                c.concept_set_id != target_snap.outcome_concept_set.concept_set_id
+                for c in active_c4s
+            ):
+                active_c4s = (*active_c4s, target_snap.outcome_concept_set)
             return Stage2TransitionResult(
                 short_circuit_status=None,
                 short_circuit_reason=None,
                 cohort_state=restored_state,
-                active_concept_sets=restored_c4s or target_snap.concept_sets,
-                reused_locked_count=len(restored_c4s or target_snap.concept_sets),
+                active_concept_sets=active_c4s,
+                outcome_concept_set=target_snap.outcome_concept_set,
+                reused_locked_count=len(active_c4s),
+                restored_snapshot_for_undo=target_snap,
             )
 
         # 3. Resolve new phrases while reusing locked C4 sets on inherited spans.

@@ -252,6 +252,7 @@ class OrchestratorTurnResult(StrictContractModel):
     completion_tokens: StrictInt = Field(ge=0)
     terminal_root_cause_bucket: SQLFailureBucket | None = None
     short_circuit_reason: str | None = None
+    attempt_diagnostics: tuple[AttemptDiagnostic, ...] = ()
     response_envelope: TriModalResponseEnvelope | None = None
 
 

@@ -1,0 +1,39 @@
+name: ClinicalPrism Pre-Merge Regression Gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  offline-regression-gate:
+    name: Offline M6 Contract, Architecture & Holdout-Seal Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Sync locked environment
+        run: uv sync --locked --group dev
+
+      - name: Run offline M6 regression gate
+        run: |
+          uv run --offline python -m eval_lab.cli regression-gate \
+            --profile offline \
+            --run-id "ci-${{ github.run_id }}-${{ github.run_attempt }}" \
+            --output .cache/eval_lab/ci_regression_gate_report.json
+
+      - name: Upload regression gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-regression-gate-report
+          path: .cache/eval_lab/ci_regression_gate_report.json
+          if-no-files-found: warn

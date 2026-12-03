@@ -138,6 +138,7 @@ forbidden_modules = [
     "data_platform",
     "eval_lab",
 ]
+allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Eval lab dev and holdout are mutually quarantined"

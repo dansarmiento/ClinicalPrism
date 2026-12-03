@@ -315,6 +315,19 @@ class ClinicalPrismOrchestrator:
     def __exit__(self, *_args: object) -> None:
         self.close()
 
+    @property
+    def dq_audit_summary(self) -> DQAuditSummary | None:
+        """Read-only accessor for the loaded C2 DQAuditSummary."""
+        return self._dq_summary
+
+    def list_session_versions(self, session_id: str) -> tuple[SessionCohortState, ...]:
+        """Read-only accessor listing C5 SessionCohortState versions for a session."""
+        return self._store.list_versions(session_id)
+
+    def get_turn_snapshot(self, session_id: str, state_version: int) -> PriorTurnSnapshot | None:
+        """Read-only accessor retrieving a PriorTurnSnapshot for a session version."""
+        return self._store.get_turn_snapshot(session_id, state_version)
+
     def run_turn(self, request: OrchestratorTurnRequest) -> OrchestratorTurnResult:
         """Execute Stages 1-6 for a single conversational turn with full telemetry."""
         turn_start = time.perf_counter()
@@ -460,6 +473,7 @@ class ClinicalPrismOrchestrator:
                 prompt_tokens=total_prompt_tokens,
                 completion_tokens=total_completion_tokens,
                 short_circuit_reason=reason,
+                attempt_diagnostics=prior_snap.attempt_diagnostics,
                 response_envelope=synced_envelope,
             )
 
@@ -528,19 +542,67 @@ class ClinicalPrismOrchestrator:
         cohort_state = s2_res.cohort_state
         concept_sets = s2_res.active_concept_sets
         outcome_c4 = s2_res.outcome_concept_set
+        effective_directive = directive
+        effective_plan_query = request.user_query
+        if s2_res.restored_snapshot_for_undo is not None:
+            target_snap = s2_res.restored_snapshot_for_undo
+            effective_routing = target_snap.routing.model_copy(
+                update={
+                    "operation": ConversationalOperation.UNDO_STEP,
+                    "requested_undo_version": target_snap.state_version,
+                    "routing_rationale": (
+                        f"Lossless DAG rollback to v{target_snap.state_version} "
+                        f"(restored {target_snap.routing.analytical_tier.value})."
+                    ),
+                }
+            )
+            effective_directive = TurnDirective(
+                routing=effective_routing,
+                complement_arm_indices=(
+                    target_snap.query_plan.complement_arm_indices
+                    if target_snap.query_plan is not None
+                    else ()
+                ),
+                outcome_phrase=(
+                    target_snap.outcome_concept_set.entity_span
+                    if target_snap.outcome_concept_set is not None
+                    else None
+                ),
+                prompt_tokens=directive.prompt_tokens,
+                completion_tokens=directive.completion_tokens,
+            )
+            if target_snap.user_query:
+                effective_plan_query = target_snap.user_query
 
         # ------------------------------------------------------------------
         # Stage 3: Scoped Schema & Dev Clinical SQL Exemplar Linker
         # ------------------------------------------------------------------
         s3_start = time.perf_counter()
         query_plan = build_query_plan(
-            user_query=request.user_query,
-            directive=directive,
+            user_query=effective_plan_query,
+            directive=effective_directive,
             cohort_state=cohort_state,
             concept_sets=concept_sets,
             outcome_concept_set=outcome_c4,
             config=self._config,
         )
+        if (
+            s2_res.restored_snapshot_for_undo is not None
+            and s2_res.restored_snapshot_for_undo.query_plan is not None
+        ):
+            orig_plan = s2_res.restored_snapshot_for_undo.query_plan
+            if (
+                not s2_res.restored_snapshot_for_undo.user_query
+                or orig_plan.plan_mode == PlanMode.DEMOGRAPHIC_BREAKDOWN
+            ):
+                query_plan = query_plan.model_copy(
+                    update={
+                        "plan_mode": orig_plan.plan_mode,
+                        "plan_notes": orig_plan.plan_notes,
+                        "target_tables": orig_plan.target_tables,
+                        "denominator_spine_table": orig_plan.denominator_spine_table,
+                    }
+                )
         domains = tuple(
             dict.fromkeys(
                 item.domain_id
@@ -573,7 +635,7 @@ class ClinicalPrismOrchestrator:
         gen_mode = self._config.ablation.sql_generation_mode
         if gen_mode == SQLGenerationMode.LLM_PRIMARY and self._llm_client is not None:
             llm_sql = self._llm_client.generate_sql(
-                user_query=request.user_query,
+                user_query=effective_plan_query,
                 cohort_state=cohort_state,
                 concept_sets=concept_sets,
                 query_plan=query_plan,
@@ -589,7 +651,7 @@ class ClinicalPrismOrchestrator:
                 cohort_state=cohort_state,
                 concept_sets=concept_sets,
                 outcome_concept_set=outcome_c4,
-                directive=directive,
+                directive=effective_directive,
                 ablation=self._config.ablation,
             )
         s4_ms = round((time.perf_counter() - s4_start) * 1000.0, 3)
@@ -615,7 +677,7 @@ class ClinicalPrismOrchestrator:
             nonlocal s5_prompt_tokens, s5_completion_tokens
             if gen_mode != SQLGenerationMode.DETERMINISTIC_ONLY and self._llm_client is not None:
                 resp = self._llm_client.refine_sql(
-                    user_query=request.user_query,
+                    user_query=effective_plan_query,
                     failed_sql=prev_sql,
                     diagnostic=diag,
                     cohort_state=cohort_state,
@@ -634,7 +696,7 @@ class ClinicalPrismOrchestrator:
                 cohort_state=cohort_state,
                 concept_sets=concept_sets,
                 outcome_concept_set=outcome_c4,
-                directive=directive,
+                directive=effective_directive,
                 ablation=self._config.ablation,
             )
             if repaired and repaired.strip() and repaired.strip() != prev_sql.strip():
@@ -667,7 +729,7 @@ class ClinicalPrismOrchestrator:
         if (
             gate_outcome.succeeded
             and gate_outcome.tabular_result is not None
-            and directive.routing.analytical_tier == AnalyticalTier.TIER_2_INFERENTIAL
+            and effective_directive.routing.analytical_tier == AnalyticalTier.TIER_2_INFERENTIAL
             and self._config.ablation.enable_statistical_compute
         ):
             s5b_start = time.perf_counter()
@@ -755,7 +817,10 @@ class ClinicalPrismOrchestrator:
                     concept_sets=concept_sets,
                     sql_receipts=gate_outcome.receipts,
                     query_plan=query_plan,
-                    routing=directive.routing,
+                    routing=effective_directive.routing,
+                    outcome_concept_set=outcome_c4,
+                    attempt_diagnostics=gate_outcome.attempts,
+                    user_query=effective_plan_query,
                 ),
             )
 
@@ -784,7 +849,7 @@ class ClinicalPrismOrchestrator:
             session_id=request.session_id,
             turn_index=request.turn_index,
             status=final_status,
-            routing=directive.routing,
+            routing=effective_directive.routing,
             query_plan=query_plan,
             cohort_state=cohort_state,
             concept_sets=concept_sets,
@@ -797,6 +862,7 @@ class ClinicalPrismOrchestrator:
             prompt_tokens=total_prompt_tokens,
             completion_tokens=total_completion_tokens,
             terminal_root_cause_bucket=gate_outcome.terminal_root_cause_bucket,
+            attempt_diagnostics=gate_outcome.attempts,
             response_envelope=synced_envelope,
         )
 

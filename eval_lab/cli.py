@@ -9,8 +9,10 @@ from pathlib import Path
 
 from engine.contracts import AblationId, EvalSplit
 from engine.orchestrator import SQLGenerationMode
+from engine.terminology.config import DEFAULT_CACHE_PATH
 from eval_lab.isolation import ManifestStateIsolationController
 from eval_lab.llm_adapter import LLMProviderConfig, StdlibHTTPLLMClient
+from eval_lab.regression_gate import run_regression_gate
 from eval_lab.runner import (
     DEFAULT_DEV_BENCHMARK_PATH,
     DEFAULT_HOLDOUT_BENCHMARK_PATH,
@@ -89,12 +91,45 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ho.add_argument("--llm-provider", choices=["none", "openai_compat", "gemini"], default="none")
     p_ho.add_argument("--llm-model", default="unconfigured")
     p_ho.add_argument("--llm-base-url", default=None)
+
+    p_gate = sub.add_parser(
+        "regression-gate",
+        help="Permanent M6 pre-merge regression gate (offline or live-dev, never unseals Holdout).",
+    )
+    p_gate.add_argument("--profile", choices=["offline", "live-dev"], default="offline")
+    p_gate.add_argument("--repeats", type=int, default=3)
+    p_gate.add_argument("--phrase-cache-path", type=Path, default=DEFAULT_CACHE_PATH)
+    p_gate.add_argument("--require-phrase-cache", action="store_true")
+    p_gate.add_argument("--run-id", default=None)
+    p_gate.add_argument("--output", type=Path, default=None)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "regression-gate":
+        if args.profile == "live-dev" and args.repeats < 3:
+            print(
+                "ERROR: --repeats must be >= 3 when --profile live-dev (COLD -> WARM -> WARM).",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            report = run_regression_gate(
+                profile=args.profile,
+                repeats=args.repeats,
+                phrase_cache_path=args.phrase_cache_path,
+                require_phrase_cache=args.require_phrase_cache,
+                run_id=args.run_id,
+                output_path=args.output,
+            )
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        print(report.model_dump_json(indent=2))
+        return 0 if report.overall_passed else 1
 
     if args.command == "seal-holdout":
         if args.create:

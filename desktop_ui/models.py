@@ -1,0 +1,414 @@
+"""Typed immutable view models and deterministic UI derivation helpers for desktop_ui."""
+
+from __future__ import annotations
+
+import difflib
+from collections.abc import Sequence
+from typing import Any, Literal
+
+from pydantic import Field, StrictBool, StrictInt
+
+from engine.contracts import (
+    AblationId,
+    CacheMode,
+    ConfidenceBand,
+    DQCaveat,
+    EvalSplit,
+    PostgresReadOnlyRole,
+    ResponseStatus,
+    RootCauseCode,
+    SQLSafetyExecutionReceipt,
+    StageTelemetryEntry,
+    StatGuardrail,
+    StrictContractModel,
+    StrictFiniteFloat,
+    TriModalResponseEnvelope,
+    VisualRenderMode,
+)
+from engine.orchestrator import (
+    AnalyticalQueryPlan,
+    AttemptDiagnostic,
+    IntentRoutingDecision,
+)
+
+
+class FollowUpChip(StrictContractModel):
+    """Context-aware clinical follow-up prompt suggestion chip."""
+
+    label: str = Field(min_length=1)
+    query: str = Field(min_length=1)
+
+
+class TimelineNode(StrictContractModel):
+    """Single turn node in the decoupled TurnLedger + C5 SessionCohortState DAG timeline."""
+
+    turn_seq: StrictInt = Field(ge=1)
+    c5_state_version: StrictInt | None = Field(default=None, ge=1)
+    parent_c5_version: StrictInt | None = Field(default=None, ge=1)
+    advances_c5_state: StrictBool = False
+    is_branch_from: StrictInt | None = Field(default=None, ge=1)
+    is_active_head: StrictBool
+    is_active_c5_head: StrictBool = False
+    can_rollback: StrictBool
+    turn_index: StrictInt = Field(ge=0)
+    user_query: str = Field(min_length=1)
+    status: ResponseStatus
+    turn_diff_summary: str = Field(min_length=1)
+    inclusion_count: StrictInt = Field(ge=0)
+    exclusion_count: StrictInt = Field(ge=0)
+    arm_count: StrictInt = Field(ge=0)
+    created_at: str = Field(min_length=1)
+
+
+class SQLRetryDiff(StrictContractModel):
+    """Unified diff between consecutive SQL safety-gate retry attempts."""
+
+    from_attempt: StrictInt = Field(ge=1, le=3)
+    to_attempt: StrictInt = Field(ge=1, le=3)
+    unified_diff: str
+
+
+class ExplainOperatorNode(StrictContractModel):
+    """Flattened PostgreSQL EXPLAIN (FORMAT JSON) plan operator tree node."""
+
+    attempt_number: StrictInt = Field(ge=1, le=3)
+    node_type: str = Field(min_length=1)
+    relation_name: str | None = None
+    total_cost: StrictFiniteFloat | None = None
+    plan_rows: StrictInt | None = Field(default=None, ge=0)
+    depth: StrictInt = Field(ge=0)
+
+
+class Tier2Payload(StrictContractModel):
+    """Tier 2 Clinical Verification Drawer payload."""
+
+    logic_summary: str = Field(min_length=1)
+    routing: IntentRoutingDecision | None = None
+    query_plan: AnalyticalQueryPlan | None = None
+    timeline: tuple[TimelineNode, ...] = ()
+
+
+class Tier3Payload(StrictContractModel):
+    """Tier 3 Engineering & Ablation Inspector payload."""
+
+    stage_waterfall: tuple[StageTelemetryEntry, ...] = ()
+    sql_retry_diffs: tuple[SQLRetryDiff, ...] = ()
+    explain_operators: tuple[ExplainOperatorNode, ...] = ()
+    attempt_diagnostics: tuple[AttemptDiagnostic, ...] = ()
+    dq_caveat_details: tuple[DQCaveat, ...] = ()
+    has_full_csv: StrictBool = False
+    full_row_count: StrictInt = Field(default=0, ge=0)
+    preview_row_count: StrictInt = Field(default=0, ge=0)
+
+
+class TurnViewPayload(StrictContractModel):
+    """Complete progressive-disclosure payload returned to the browser SPA."""
+
+    session_id: str = Field(min_length=1)
+    turn_seq: StrictInt = Field(ge=1)
+    c5_state_version: StrictInt | None = Field(default=None, ge=1)
+    parent_c5_version: StrictInt | None = Field(default=None, ge=1)
+    advances_c5_state: StrictBool = False
+    turn_index: StrictInt = Field(ge=0)
+    user_query: str = Field(min_length=1)
+    created_at: str = Field(min_length=1)
+    is_historical_view: StrictBool = False
+    c9: TriModalResponseEnvelope
+    follow_up_chips: tuple[FollowUpChip, ...] = ()
+    tier2: Tier2Payload
+    tier3: Tier3Payload
+
+
+class SessionSummary(StrictContractModel):
+    """Summary entry for the session picker."""
+
+    session_id: str = Field(min_length=1)
+    latest_turn_seq: StrictInt = Field(ge=1)
+    latest_c5_version: StrictInt | None = Field(default=None, ge=1)
+    turn_count: StrictInt = Field(ge=1)
+    updated_at: str = Field(min_length=1)
+    latest_query: str = Field(min_length=1)
+
+
+class DemoPreset(StrictContractModel):
+    """Quick-launch scenario chip across all 6 clinical benchmark tiers."""
+
+    tier: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    query: str = Field(min_length=1)
+
+
+class HealthPayload(StrictContractModel):
+    """Server health and capability payload."""
+
+    status: str = Field(min_length=1)
+    mode: Literal["live", "demo"]
+    manifest_id: str = Field(min_length=1)
+    plotly_local_available: StrictBool
+    demo_presets: tuple[DemoPreset, ...] = ()
+
+
+class M6RunDescriptor(StrictContractModel):
+    """Metadata descriptor for an auto-discovered M6 run or frozen receipt snapshot."""
+
+    run_id: str = Field(min_length=1)
+    source: Literal["disk", "frozen_receipt_snapshot"]
+    has_adjudication: StrictBool = False
+    has_variance: StrictBool = False
+    has_holdout_report: StrictBool = False
+    c10_files: tuple[str, ...] = ()
+
+
+class M6C10CaseSummary(StrictContractModel):
+    """Read-only summary of a single validated C10 AblationEvidenceBundle."""
+
+    bundle_id: str = Field(min_length=1)
+    case_id: str = Field(min_length=1)
+    ablation_id: AblationId
+    arm_id: str = Field(min_length=1)
+    split: EvalSplit
+    cache_mode: CacheMode
+    ehr_sql_reliability_score: StrictInt
+    primary_root_cause: RootCauseCode | None = None
+    any_hard_fail_veto: StrictBool
+    total_latency_ms: StrictFiniteFloat = Field(ge=0.0)
+    render_mode: VisualRenderMode
+    status: ResponseStatus
+    concept_grounding: StrictFiniteFloat = Field(ge=0.0, le=1.0)
+    sql_safety: StrictFiniteFloat = Field(ge=0.0, le=1.0)
+    cohort_fidelity: StrictFiniteFloat = Field(ge=0.0, le=1.0)
+    statistical_rigor: StrictFiniteFloat = Field(ge=0.0, le=1.0)
+    visual_appropriateness: StrictFiniteFloat = Field(ge=0.0, le=1.0)
+    narrative_faithfulness: StrictFiniteFloat = Field(ge=0.0, le=1.0)
+    glass_box_transparency: StrictFiniteFloat = Field(ge=0.0, le=1.0)
+    executed_role: PostgresReadOnlyRole | None = None
+
+
+class M6RunPayload(StrictContractModel):
+    """Tier 3 read-only M6 C10 & ablation evidence payload (zero eval_lab import)."""
+
+    run_id: str = Field(min_length=1)
+    source: Literal["disk", "frozen_receipt_snapshot"]
+    badge: str = Field(min_length=1)
+    manifest_id: str = Field(min_length=1)
+    champion_variance: dict[str, Any] | None = None
+    ablation_adjudication: dict[str, Any] | None = None
+    holdout_promotion_report: dict[str, Any] | None = None
+    c10_bundles: tuple[M6C10CaseSummary, ...] = ()
+
+
+def compute_sql_retry_diffs(
+    receipts: Sequence[SQLSafetyExecutionReceipt],
+) -> tuple[SQLRetryDiff, ...]:
+    """Compute unified SQL diffs across consecutive C6 attempt receipts."""
+    if len(receipts) < 2:
+        return ()
+    ordered = sorted(receipts, key=lambda r: r.attempt_number)
+    diffs: list[SQLRetryDiff] = []
+    for prev, curr in zip(ordered, ordered[1:], strict=False):
+        diff_lines = difflib.unified_diff(
+            prev.sql_text.splitlines(),
+            curr.sql_text.splitlines(),
+            fromfile=f"attempt_{prev.attempt_number}.sql",
+            tofile=f"attempt_{curr.attempt_number}.sql",
+            lineterm="",
+        )
+        diffs.append(
+            SQLRetryDiff(
+                from_attempt=prev.attempt_number,
+                to_attempt=curr.attempt_number,
+                unified_diff="\n".join(diff_lines) or "(No lexical SQL delta)",
+            )
+        )
+    return tuple(diffs)
+
+
+def _walk_pg_plan(
+    node: dict[str, Any],
+    *,
+    attempt_number: int,
+    depth: int,
+    out: list[ExplainOperatorNode],
+) -> None:
+    node_type = str(node.get("Node Type") or "Unknown")
+    relation = node.get("Relation Name")
+    total_cost_raw = node.get("Total Cost")
+    plan_rows_raw = node.get("Plan Rows")
+    total_cost = float(total_cost_raw) if isinstance(total_cost_raw, (int, float)) else None
+    plan_rows = int(plan_rows_raw) if isinstance(plan_rows_raw, (int, float)) else None
+    out.append(
+        ExplainOperatorNode(
+            attempt_number=attempt_number,
+            node_type=node_type,
+            relation_name=str(relation) if relation is not None else None,
+            total_cost=total_cost,
+            plan_rows=max(0, plan_rows) if plan_rows is not None else None,
+            depth=depth,
+        )
+    )
+    children = node.get("Plans")
+    if isinstance(children, list):
+        for child in children:
+            if isinstance(child, dict):
+                _walk_pg_plan(child, attempt_number=attempt_number, depth=depth + 1, out=out)
+
+
+def extract_explain_operators(
+    attempts: Sequence[AttemptDiagnostic],
+) -> tuple[ExplainOperatorNode, ...]:
+    """Extract flattened PostgreSQL EXPLAIN operator nodes from AttemptDiagnostic records."""
+    nodes: list[ExplainOperatorNode] = []
+    for diag in attempts:
+        if diag.explain_result is None or not diag.explain_result.raw_plan:
+            continue
+        raw = diag.explain_result.raw_plan
+        root = raw.get("Plan") if isinstance(raw.get("Plan"), dict) else raw
+        if isinstance(root, dict) and ("Node Type" in root or "Plans" in root):
+            _walk_pg_plan(root, attempt_number=diag.attempt_number, depth=0, out=nodes)
+    return tuple(nodes)
+
+
+def build_logic_summary(
+    routing: IntentRoutingDecision | None,
+    query_plan: AnalyticalQueryPlan | None,
+    envelope: TriModalResponseEnvelope,
+) -> str:
+    """Assemble a concise plain-English analytical step summary for Tier 2."""
+    parts: list[str] = []
+    if routing is not None:
+        parts.append(
+            f"Classified as {routing.operation.value} ({routing.analytical_tier.value}) — "
+            f"{routing.routing_rationale}"
+        )
+    else:
+        parts.append(f"Turn executed with status {envelope.status.value}.")
+
+    if query_plan is not None:
+        tables = ", ".join(query_plan.target_tables)
+        parts.append(
+            f"Compiled {query_plan.plan_mode.value} plan targeting [{tables}] "
+            f"(enforced row limit {query_plan.enforced_row_limit:,})."
+        )
+        if query_plan.plan_notes:
+            parts.append("Plan notes: " + "; ".join(query_plan.plan_notes))
+
+    cohort = envelope.telemetry.cohort_state
+    if cohort is not None:
+        parts.append(f"Cohort state v{cohort.state_version}: {cohort.turn_diff_summary}.")
+
+    if envelope.structured_evidence.statistical_results:
+        families = ", ".join(
+            s.test_family.value for s in envelope.structured_evidence.statistical_results
+        )
+        parts.append(f"Deterministic statistical tier executed: {families}.")
+
+    return " ".join(parts)
+
+
+def derive_follow_up_chips(envelope: TriModalResponseEnvelope) -> tuple[FollowUpChip, ...]:
+    """Derive 2-4 context-aware clinical follow-up chips strictly from C9 state."""
+    status = envelope.status
+    cohort = envelope.telemetry.cohort_state
+    csets = envelope.telemetry.concept_sets
+    stats = envelope.structured_evidence.statistical_results
+
+    if status == ResponseStatus.ABSTAIN_OUT_OF_SCOPE:
+        return (
+            FollowUpChip(
+                label="Explore Type 2 diabetes cohort",
+                query="How many patients have Type 2 diabetes?",
+            ),
+            FollowUpChip(
+                label="Check HbA1c measurement trends",
+                query="Show monthly HbA1c measurement trends for Type 2 diabetes patients.",
+            ),
+        )
+
+    if status == ResponseStatus.ZERO_COHORT:
+        return (
+            FollowUpChip(
+                label="Broaden to Type 2 diabetes",
+                query="How many patients have Type 2 diabetes?",
+            ),
+            FollowUpChip(
+                label="Explain prior cohort",
+                query="Explain the last verified query and concept mapping.",
+            ),
+        )
+
+    if (
+        status == ResponseStatus.AMBIGUOUS_CLARIFICATION
+        and csets
+        and csets[0].confidence_band == ConfidenceBand.AMBIGUOUS
+    ):
+        span = csets[0].entity_span
+        return (
+            FollowUpChip(
+                label=f"Specify diagnosis for {span}",
+                query=f"Show patients with diagnosed {span} condition.",
+            ),
+            FollowUpChip(
+                label=f"Specify lab measurement for {span}",
+                query=f"Show numeric {span} laboratory measurement trends.",
+            ),
+        )
+
+    chips: list[FollowUpChip] = []
+    if cohort is not None:
+        demo = cohort.base_population.demographics
+        if demo.min_age is None and demo.max_age is None:
+            chips.append(
+                FollowUpChip(
+                    label="Filter ages 50–75",
+                    query="Restrict to patients aged 50 to 75",
+                )
+            )
+        if not cohort.exclusion_criteria:
+            chips.append(
+                FollowUpChip(
+                    label="Exclude CKD patients",
+                    query="Exclude patients with chronic kidney disease",
+                )
+            )
+        if not cohort.comparison_arms:
+            chips.append(
+                FollowUpChip(
+                    label="Break down by sex",
+                    query="Break down the current cohort by sex",
+                )
+            )
+        elif any(StatGuardrail.SMALL_CELL_BLOCKED in s.guardrails for s in stats):
+            chips.append(
+                FollowUpChip(
+                    label="Broaden cohort to clear small-cell block",
+                    query="Compare metformin vs insulin HbA1c in Type 2 diabetes patients",
+                )
+            )
+    chips.append(
+        FollowUpChip(
+            label="Explain prior query provenance",
+            query="Explain the prior query and concept mapping.",
+        )
+    )
+    return tuple(chips[:4])
+
+
+__all__ = [
+    "DemoPreset",
+    "ExplainOperatorNode",
+    "FollowUpChip",
+    "HealthPayload",
+    "M6C10CaseSummary",
+    "M6RunDescriptor",
+    "M6RunPayload",
+    "SQLRetryDiff",
+    "SessionSummary",
+    "Tier2Payload",
+    "Tier3Payload",
+    "TimelineNode",
+    "TurnViewPayload",
+    "build_logic_summary",
+    "compute_sql_retry_diffs",
+    "derive_follow_up_chips",
+    "extract_explain_operators",
+]

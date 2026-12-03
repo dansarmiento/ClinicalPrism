@@ -16,11 +16,13 @@ from engine.contracts import (
     CohortSanityStatus,
     ConceptSetContract,
     DQAuditSummary,
+    DQCaveat,
     DQStatus,
     OMOPDomain,
     ResponseStatus,
     SemanticMetadataCatalog,
     SessionCohortState,
+    SQLSafetyExecutionReceipt,
     StageTelemetryEntry,
     StatisticalComputeResult,
 )
@@ -58,10 +60,34 @@ from engine.orchestrator.types import (
     TabularResultSet,
 )
 from engine.orchestrator.visit_grounder import ground_visit_phrase
+from engine.presentation import (
+    PresentationConfig,
+    PresentationLLMClient,
+    PresentationRequest,
+    assemble_trimodal_response,
+)
 from engine.terminology import ConceptResolver, TerminologyConfig, load_environment_manifest
 from engine.terminology.config import MANIFESTS_DIR
 
 DEFAULT_DQ_AUDIT_PATH = MANIFESTS_DIR / "dq_audit_summary.json"
+
+_TABLE_TO_DOMAIN: dict[str, OMOPDomain] = {
+    "mart_conditions": OMOPDomain.CONDITION,
+    "condition_occurrence": OMOPDomain.CONDITION,
+    "condition_era": OMOPDomain.CONDITION,
+    "mart_procedures": OMOPDomain.PROCEDURE,
+    "procedure_occurrence": OMOPDomain.PROCEDURE,
+    "mart_measurements": OMOPDomain.MEASUREMENT,
+    "measurement": OMOPDomain.MEASUREMENT,
+    "mart_observations": OMOPDomain.OBSERVATION,
+    "observation": OMOPDomain.OBSERVATION,
+    "mart_drug_exposures": OMOPDomain.DRUG,
+    "drug_exposure": OMOPDomain.DRUG,
+    "drug_era": OMOPDomain.DRUG,
+    "mart_encounters": OMOPDomain.VISIT,
+    "visit_occurrence": OMOPDomain.VISIT,
+    "device_exposure": OMOPDomain.DEVICE,
+}
 
 
 def load_dq_audit_summary(path: Path | None = None) -> DQAuditSummary | None:
@@ -72,22 +98,45 @@ def load_dq_audit_summary(path: Path | None = None) -> DQAuditSummary | None:
     return DQAuditSummary.model_validate_json(target.read_text(encoding="utf-8"))
 
 
-def _select_relevant_dq_caveat_refs(
+def _select_relevant_dq_caveats(
     dq_summary: DQAuditSummary | None,
     concept_sets: Sequence[ConceptSetContract],
-) -> tuple[str, ...]:
+    sql_receipts: Sequence[SQLSafetyExecutionReceipt] = (),
+) -> tuple[DQCaveat, ...]:
     if dq_summary is None:
         return ()
     active_domains: set[OMOPDomain] = {
         item.domain_id for cs in concept_sets for item in cs.concepts if not item.is_excluded
     }
+    for rcpt in sql_receipts:
+        for tbl in rcpt.referenced_tables:
+            bare = tbl.strip().casefold().split(".")[-1]
+            dom = _TABLE_TO_DOMAIN.get(bare)
+            if dom is not None:
+                active_domains.add(dom)
     if not active_domains:
         return ()
-    refs: list[str] = []
+    selected: list[DQCaveat] = []
+    seen_ids: set[str] = set()
     for cav in dq_summary.caveats:
-        if cav.severity == DQStatus.WARN and cav.domain in active_domains:
-            refs.append(cav.caveat_id)
-    return tuple(dict.fromkeys(refs))
+        if (
+            cav.severity == DQStatus.WARN
+            and cav.domain in active_domains
+            and cav.caveat_id not in seen_ids
+        ):
+            selected.append(cav)
+            seen_ids.add(cav.caveat_id)
+    return tuple(selected)
+
+
+def _select_relevant_dq_caveat_refs(
+    dq_summary: DQAuditSummary | None,
+    concept_sets: Sequence[ConceptSetContract],
+    sql_receipts: Sequence[SQLSafetyExecutionReceipt] = (),
+) -> tuple[str, ...]:
+    return tuple(
+        cav.caveat_id for cav in _select_relevant_dq_caveats(dq_summary, concept_sets, sql_receipts)
+    )
 
 
 def _dispatch_stage5b_analytics(
@@ -223,6 +272,8 @@ class ClinicalPrismOrchestrator:
         catalog: SemanticMetadataCatalog | None = None,
         dq_audit_path: Path | None = None,
         local_files_only: bool = True,
+        presentation_llm_client: PresentationLLMClient | None = None,
+        presentation_config: PresentationConfig | None = None,
     ) -> None:
         self._config = config or OrchestratorConfig()
         self._owns_resolver = concept_resolver is None
@@ -238,6 +289,8 @@ class ClinicalPrismOrchestrator:
         self._linker = SchemaExemplarLinker(catalog or load_semantic_catalog())
         self._safety_gate = FourLayerSafetyGate(self._config, self._backend)
         self._dq_summary = load_dq_audit_summary(dq_audit_path)
+        self._presentation_llm_client = presentation_llm_client
+        self._presentation_config = presentation_config or PresentationConfig()
 
     def _get_resolver(self) -> ConceptResolver:
         if self._resolver is None:
@@ -337,24 +390,64 @@ class ClinicalPrismOrchestrator:
             and s2_res.prior_snapshot_for_explain is not None
         ):
             prior_snap = s2_res.prior_snapshot_for_explain
-            dq_refs = _select_relevant_dq_caveat_refs(self._dq_summary, prior_snap.concept_sets)
             s6_start = time.perf_counter()
+            dq_caveats = _select_relevant_dq_caveats(
+                self._dq_summary, prior_snap.concept_sets, prior_snap.sql_receipts
+            )
+            base_status = (
+                ResponseStatus.SUCCESS_WITH_CAVEATS if dq_caveats else ResponseStatus.SUCCESS
+            )
+            reason = "EXPLAIN_PRIOR read-only snapshot returned without SQL execution."
+            pres_res = assemble_trimodal_response(
+                PresentationRequest(
+                    response_id=f"resp-{trace_id}",
+                    trace_id=trace_id,
+                    session_id=request.session_id,
+                    turn_index=request.turn_index,
+                    user_query=request.user_query,
+                    status=base_status,
+                    concept_sets=prior_snap.concept_sets,
+                    cohort_state=prior_snap.cohort_state,
+                    sql_receipts=prior_snap.sql_receipts,
+                    dq_caveats=dq_caveats,
+                    total_latency_ms=round((time.perf_counter() - turn_start) * 1000.0, 3),
+                    prompt_tokens=total_prompt_tokens,
+                    completion_tokens=total_completion_tokens,
+                    short_circuit_reason=reason,
+                    is_explain_prior=True,
+                    plan_mode_hint=(
+                        prior_snap.query_plan.plan_mode.value
+                        if prior_snap.query_plan is not None
+                        else None
+                    ),
+                    config=self._presentation_config,
+                ),
+                llm_client=self._presentation_llm_client,
+            )
             s6_ms = round((time.perf_counter() - s6_start) * 1000.0, 3)
+            total_prompt_tokens += pres_res.llm_prompt_tokens
+            total_completion_tokens += pres_res.llm_completion_tokens
             waterfall.append(
                 StageTelemetryEntry(
                     stage_name="stage6_handoff",
                     latency_ms=s6_ms,
-                    prompt_tokens=0,
-                    completion_tokens=0,
+                    prompt_tokens=pres_res.llm_prompt_tokens,
+                    completion_tokens=pres_res.llm_completion_tokens,
                 )
             )
             total_ms = round((time.perf_counter() - turn_start) * 1000.0, 3)
-            status = ResponseStatus.SUCCESS_WITH_CAVEATS if dq_refs else ResponseStatus.SUCCESS
+            synced_envelope = pres_res.envelope.model_copy(
+                update={
+                    "telemetry": pres_res.envelope.telemetry.model_copy(
+                        update={"total_latency_ms": total_ms}
+                    )
+                }
+            )
             return OrchestratorTurnResult(
                 trace_id=trace_id,
                 session_id=request.session_id,
                 turn_index=request.turn_index,
-                status=status,
+                status=synced_envelope.status,
                 routing=directive.routing,
                 query_plan=prior_snap.query_plan,
                 cohort_state=prior_snap.cohort_state,
@@ -362,32 +455,61 @@ class ClinicalPrismOrchestrator:
                 sql_receipts=prior_snap.sql_receipts,
                 tabular_result=None,
                 stage_waterfall=tuple(waterfall),
-                dq_caveat_refs=dq_refs,
+                dq_caveat_refs=synced_envelope.telemetry.dq_caveat_refs,
                 total_latency_ms=total_ms,
                 prompt_tokens=total_prompt_tokens,
                 completion_tokens=total_completion_tokens,
-                short_circuit_reason=(
-                    "EXPLAIN_PRIOR read-only snapshot returned without SQL execution."
-                ),
+                short_circuit_reason=reason,
+                response_envelope=synced_envelope,
             )
 
         # Hard Phase 3 Refusal Short-Circuit (AMBIGUOUS / ZERO_COHORT / ABSTAIN -> 0 SQL)
         if s2_res.short_circuit_status is not None or s2_res.cohort_state is None:
             sc_status = s2_res.short_circuit_status or ResponseStatus.EXECUTION_FAILED
+            s6_start = time.perf_counter()
+            pres_res = assemble_trimodal_response(
+                PresentationRequest(
+                    response_id=f"resp-{trace_id}",
+                    trace_id=trace_id,
+                    session_id=request.session_id,
+                    turn_index=request.turn_index,
+                    user_query=request.user_query,
+                    status=sc_status,
+                    concept_sets=s2_res.active_concept_sets,
+                    cohort_state=s2_res.cohort_state,
+                    sql_receipts=(),
+                    total_latency_ms=round((time.perf_counter() - turn_start) * 1000.0, 3),
+                    prompt_tokens=total_prompt_tokens,
+                    completion_tokens=total_completion_tokens,
+                    short_circuit_reason=s2_res.short_circuit_reason,
+                    config=self._presentation_config,
+                ),
+                llm_client=self._presentation_llm_client,
+            )
+            s6_ms = round((time.perf_counter() - s6_start) * 1000.0, 3)
+            total_prompt_tokens += pres_res.llm_prompt_tokens
+            total_completion_tokens += pres_res.llm_completion_tokens
             waterfall.append(
                 StageTelemetryEntry(
                     stage_name="stage6_handoff",
-                    latency_ms=0.0,
-                    prompt_tokens=0,
-                    completion_tokens=0,
+                    latency_ms=s6_ms,
+                    prompt_tokens=pres_res.llm_prompt_tokens,
+                    completion_tokens=pres_res.llm_completion_tokens,
                 )
             )
             total_ms = round((time.perf_counter() - turn_start) * 1000.0, 3)
+            synced_envelope = pres_res.envelope.model_copy(
+                update={
+                    "telemetry": pres_res.envelope.telemetry.model_copy(
+                        update={"total_latency_ms": total_ms}
+                    )
+                }
+            )
             return OrchestratorTurnResult(
                 trace_id=trace_id,
                 session_id=request.session_id,
                 turn_index=request.turn_index,
-                status=sc_status,
+                status=synced_envelope.status,
                 routing=directive.routing,
                 query_plan=None,
                 cohort_state=s2_res.cohort_state,
@@ -395,11 +517,12 @@ class ClinicalPrismOrchestrator:
                 sql_receipts=(),
                 tabular_result=None,
                 stage_waterfall=tuple(waterfall),
-                dq_caveat_refs=(),
+                dq_caveat_refs=synced_envelope.telemetry.dq_caveat_refs,
                 total_latency_ms=total_ms,
                 prompt_tokens=total_prompt_tokens,
                 completion_tokens=total_completion_tokens,
                 short_circuit_reason=s2_res.short_circuit_reason,
+                response_envelope=synced_envelope,
             )
 
         cohort_state = s2_res.cohort_state
@@ -565,23 +688,65 @@ class ClinicalPrismOrchestrator:
             )
 
         # ------------------------------------------------------------------
-        # Stage 6: Post-Execution Handoff Contract & Snapshot Commit
+        # Stage 6: Post-Execution C9 Tri-Modal Presentation & Snapshot Commit
         # ------------------------------------------------------------------
         s6_start = time.perf_counter()
-        dq_refs = _select_relevant_dq_caveat_refs(self._dq_summary, concept_sets)
+        dq_caveats = _select_relevant_dq_caveats(
+            self._dq_summary, concept_sets, gate_outcome.receipts
+        )
 
         if not gate_outcome.succeeded:
-            status = ResponseStatus.EXECUTION_FAILED
+            base_status = ResponseStatus.EXECUTION_FAILED
+            fail_reason = (
+                f"SQL safety or execution failed ({gate_outcome.terminal_root_cause_bucket.value})."
+                if gate_outcome.terminal_root_cause_bucket is not None
+                else "SQL safety or execution failed."
+            )
         else:
             has_sanity_warning = any(
                 r.cohort_sanity_status == CohortSanityStatus.WARNING for r in gate_outcome.receipts
             )
             has_stat_guardrails = any(bool(stat.guardrails) for stat in statistical_results)
-            status = (
+            base_status = (
                 ResponseStatus.SUCCESS_WITH_CAVEATS
-                if (dq_refs or has_sanity_warning or has_stat_guardrails)
+                if (dq_caveats or has_sanity_warning or has_stat_guardrails)
                 else ResponseStatus.SUCCESS
             )
+            fail_reason = None
+
+        tab_res = gate_outcome.tabular_result
+        pres_res = assemble_trimodal_response(
+            PresentationRequest(
+                response_id=f"resp-{trace_id}",
+                trace_id=trace_id,
+                session_id=request.session_id,
+                turn_index=request.turn_index,
+                user_query=request.user_query,
+                status=base_status,
+                column_names=tab_res.column_names if tab_res is not None else (),
+                rows=tab_res.rows if tab_res is not None else (),
+                truncated=tab_res.truncated if tab_res is not None else False,
+                enforced_row_limit=query_plan.enforced_row_limit,
+                concept_sets=concept_sets,
+                cohort_state=cohort_state,
+                sql_receipts=gate_outcome.receipts,
+                statistical_results=statistical_results,
+                dq_caveats=dq_caveats,
+                total_latency_ms=round((time.perf_counter() - turn_start) * 1000.0, 3),
+                prompt_tokens=total_prompt_tokens,
+                completion_tokens=total_completion_tokens,
+                short_circuit_reason=fail_reason,
+                plan_mode_hint=query_plan.plan_mode.value,
+                config=self._presentation_config,
+            ),
+            llm_client=self._presentation_llm_client,
+        )
+
+        final_status = pres_res.envelope.status
+        if gate_outcome.succeeded and final_status in (
+            ResponseStatus.SUCCESS,
+            ResponseStatus.SUCCESS_WITH_CAVEATS,
+        ):
             self._store.save_turn_snapshot(
                 request.session_id,
                 PriorTurnSnapshot(
@@ -595,21 +760,30 @@ class ClinicalPrismOrchestrator:
             )
 
         s6_ms = round((time.perf_counter() - s6_start) * 1000.0, 3)
+        total_prompt_tokens += pres_res.llm_prompt_tokens
+        total_completion_tokens += pres_res.llm_completion_tokens
         waterfall.append(
             StageTelemetryEntry(
                 stage_name="stage6_handoff",
                 latency_ms=s6_ms,
-                prompt_tokens=0,
-                completion_tokens=0,
+                prompt_tokens=pres_res.llm_prompt_tokens,
+                completion_tokens=pres_res.llm_completion_tokens,
             )
         )
         total_ms = round((time.perf_counter() - turn_start) * 1000.0, 3)
+        synced_envelope = pres_res.envelope.model_copy(
+            update={
+                "telemetry": pres_res.envelope.telemetry.model_copy(
+                    update={"total_latency_ms": total_ms}
+                )
+            }
+        )
 
         return OrchestratorTurnResult(
             trace_id=trace_id,
             session_id=request.session_id,
             turn_index=request.turn_index,
-            status=status,
+            status=final_status,
             routing=directive.routing,
             query_plan=query_plan,
             cohort_state=cohort_state,
@@ -618,11 +792,12 @@ class ClinicalPrismOrchestrator:
             tabular_result=gate_outcome.tabular_result,
             statistical_results=statistical_results,
             stage_waterfall=tuple(waterfall),
-            dq_caveat_refs=dq_refs,
+            dq_caveat_refs=synced_envelope.telemetry.dq_caveat_refs,
             total_latency_ms=total_ms,
             prompt_tokens=total_prompt_tokens,
             completion_tokens=total_completion_tokens,
             terminal_root_cause_bucket=gate_outcome.terminal_root_cause_bucket,
+            response_envelope=synced_envelope,
         )
 
 

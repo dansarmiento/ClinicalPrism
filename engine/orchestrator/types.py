@@ -23,6 +23,7 @@ from engine.contracts import (
     StrictContractModel,
     StrictFiniteFloat,
     TemporalGranularity,
+    TriModalResponseEnvelope,
 )
 
 ScalarValue = str | int | float | bool | None
@@ -251,6 +252,7 @@ class OrchestratorTurnResult(StrictContractModel):
     completion_tokens: StrictInt = Field(ge=0)
     terminal_root_cause_bucket: SQLFailureBucket | None = None
     short_circuit_reason: str | None = None
+    response_envelope: TriModalResponseEnvelope | None = None
 
 
 __all__ = [

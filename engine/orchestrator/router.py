@@ -37,7 +37,9 @@ _TIER2_RE = re.compile(
     r"t[-\s]?test|welch|mann[-\s]?whitney|anova|kruskal|chi[-\s]?square|fisher|"
     r"kaplan[-\s]?meier|survival|time[-\s]?to[-\s]?event|log[-\s]?rank|hazard|"
     r"mann[-\s]?kendall|anomaly|anomalies|mad\s+anomaly|monotonic\s+trend|"
-    r"sankey|pathways?|treatment\s+sequences?|lines?\s+of\s+therapy|"
+    r"sankey|(?:treatment|drug|medication|therapy|therapeutic|clinical|care)\s+pathways?|"
+    r"(?:treatment|drug|medication|therapy|therapeutic|clinical|care)\s+sequences?|"
+    r"lines?\s+of\s+therapy|(?:1st|2nd|3rd|first|second|third)[-\s]line|"
     r"odds\s+ratio|risk\s+ratio|relative\s+risk|categorical\s+association|"
     r"association\s+between)\b)",
     re.IGNORECASE,
@@ -160,10 +162,16 @@ _WRAPPER_PREFIX_RE = re.compile(
     r"only\s+include\s+|only\s+|"
     r"among\s+(?:them|those|these)\s+)?"
     r"(?:patients?|individuals?|subjects?|people|persons?|cases?|cohort)?\s*"
-    r"(?:who\s+(?:also\s+)?|with\s+|having\s+|have\s+|had\s+|are\s+|were\s+|"
-    r"diagnosed\s+with\s+|taking\s+|prescribed\s+|receiving\s+|on\s+|for\s+|of\s+|in\s+|"
-    r"underwent\s+|undergoing\s+|treated\s+with\s+)?\s*"
-    r"(?:a\s+|an\s+|the\s+)?",
+    r"(?:\b(?:who(?:\s+also)?|also|with|having|have|had|has|are|were|being|"
+    r"currently|previously|actively|recently|started|initiated|placed|kept|maintained|"
+    r"diagnosed\s+with|take|takes|taking|prescribed|receive|receives|receiving|"
+    r"use|uses|using|undergo|undergoes|underwent|undergoing|treated\s+with|"
+    r"on|for|of|in)\b\s+)*"
+    r"(?:\b(?:a|an|the)\b\s+)?",
+    re.IGNORECASE,
+)
+_LEADING_CONNECTOR_RE = re.compile(
+    r"^(?:and|or|on|for|of|in|by|to|from)\s+",
     re.IGNORECASE,
 )
 _MODIFIER_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -221,13 +229,18 @@ _MODIFIER_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:mann[-\s]?kendall(?:\s+trend)?|mad\s+anomaly(?:\s+detection)?|"
-        r"anomaly\s+detection|anomalies|monotonic\s+trend)\b",
+        r"\b(?:mann[-\s]?kendall(?:\s+(?:trend|test))?|mad\s+anomal(?:y|ies)(?:\s+detection)?|"
+        r"anomal(?:y|ies)(?:\s+(?:detection|test|analysis))?|monotonic\s+trend(?:\s+test)?|"
+        r"trend\s+(?:and\s+)?anomal(?:y|ies)(?:\s+detection)?)\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:longitudinal\s+)?(?:sankey\s+)?(?:treatment\s+pathways?|"
-        r"treatment\s+sequences?|lines?\s+of\s+therapy|sankey|pathways?)\b",
+        r"\b(?:longitudinal\s+)?(?:sankey\s+)?(?:(?:drug|medication|therapy|therapeutic|"
+        r"clinical|care)\s+)*treatment\s+(?:pathways?|sequences?)\b|"
+        r"\b(?:longitudinal\s+)?(?:sankey\s+)?(?:treatment|drug|medication|therapy|therapeutic|"
+        r"clinical|care)\s+(?:pathways?|sequences?)\b|"
+        r"\b(?:longitudinal\s+)?sankey(?:\s+(?:diagram|pathways?))?\b|"
+        r"\blines?\s+of\s+therapy\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -265,10 +278,30 @@ _PURE_FILLER_TOKENS: frozenset[str] = frozenset(
         "who",
         "are",
         "were",
+        "being",
         "have",
         "had",
         "has",
+        "currently",
+        "previously",
+        "actively",
+        "recently",
+        "started",
+        "initiated",
+        "placed",
+        "kept",
+        "maintained",
         "taking",
+        "take",
+        "takes",
+        "prescribed",
+        "receiving",
+        "receive",
+        "receives",
+        "using",
+        "use",
+        "uses",
+        "treated",
         "diagnosed",
         "underwent",
         "restrict",
@@ -334,17 +367,19 @@ def _clean_clinical_fragment(text: str) -> str:
     for pat in _MODIFIER_STRIP_PATTERNS:
         cleaned = pat.sub(" ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" \t\n\r?!.,;:")
-    for _ in range(3):
+    for _ in range(4):
         prev = cleaned
         cleaned = _WRAPPER_PREFIX_RE.sub("", cleaned).strip(" \t\n\r?!.,;:")
+        cleaned = _LEADING_CONNECTOR_RE.sub("", cleaned).strip(" \t\n\r?!.,;:")
         if cleaned == prev:
             break
     for pat in _MODIFIER_STRIP_PATTERNS:
         cleaned = pat.sub(" ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" \t\n\r?!.,;:")
-    for _ in range(3):
+    for _ in range(4):
         prev = cleaned
         cleaned = _WRAPPER_PREFIX_RE.sub("", cleaned).strip(" \t\n\r?!.,;:")
+        cleaned = _LEADING_CONNECTOR_RE.sub("", cleaned).strip(" \t\n\r?!.,;:")
         if cleaned == prev:
             break
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" \t\n\r?!.,;:")
@@ -448,6 +483,168 @@ def _shares_locked_entity_tokens(
         if p_tokens & locked_tokens:
             return True
     return False
+
+
+_CLINICAL_EVENT_SPLIT_RE = re.compile(
+    r"\s+\b(?:who\s+(?:also\s+)?(?:had(?:\s+an?)?|developed(?:\s+an?)?|experienced(?:\s+an?)?)|"
+    r"had\s+an?|developed(?:\s+an?)?|experienced(?:\s+an?)?)\b\s+",
+    re.IGNORECASE,
+)
+_BOTH_AND_RE = re.compile(r"^\bboth\s+(?P<arm_a>.+?)\s+\band\b\s+(?P<arm_b>.+)$", re.IGNORECASE)
+_COND_TO_EXP_SPLIT_RE = re.compile(
+    r"\s+(?:,?\s*\bwho\s+(?:are|were)\s+)?(?:\b(?:currently|previously|actively|recently)\s+)?"
+    r"\b(?P<prep>on|taking|prescribed|receiving|treated\s+with|using)\b\s+",
+    re.IGNORECASE,
+)
+_ANALYTICAL_ON_HEADS: frozenset[str] = frozenset(
+    {
+        "trend",
+        "trends",
+        "anomaly",
+        "anomalies",
+        "analysis",
+        "analyses",
+        "test",
+        "tests",
+        "report",
+        "reports",
+        "study",
+        "studies",
+        "data",
+        "statistics",
+        "rate",
+        "rates",
+        "effect",
+        "effects",
+        "impact",
+        "impacts",
+        "focus",
+        "check",
+        "checks",
+        "detection",
+        "monitoring",
+        "surveillance",
+        "evaluation",
+        "assessment",
+        "summary",
+        "overview",
+        "breakdown",
+        "review",
+        "audit",
+    }
+)
+_ATOMIC_AND_PHRASES_RE = re.compile(
+    r"\b(?:nausea\s+and\s+vomiting|signs\s+and\s+symptoms|systolic\s+and\s+diastolic|"
+    r"head\s+and\s+neck|acute\s+and\s+chronic|shortness\s+of\s+breath\s+and\s+cough|"
+    r"pain\s+and\s+swelling|growth\s+and\s+development|counseling\s+and\s+screening)\b",
+    re.IGNORECASE,
+)
+_COMPOUND_COND_LEFT_RE = re.compile(
+    r"\b(?:diabetes|hypertension|disease|disorder|syndrome|failure|asthma|copd|arthritis|"
+    r"cancer|carcinoma|pregnancy|dermatitis|migraine|pneumonia|bronchitis|ulcer|colitis|"
+    r"hepatitis|nephritis|epilepsy|stroke|cardiomyopathy|anemia)\b",
+    re.IGNORECASE,
+)
+_COMPOUND_QUALIFIER_RIGHT_RE = re.compile(
+    r"^(?:neuropath\w*|ketoacidos\w*|nephropath\w*|retinopath\w*|coma|effusion|"
+    r"hemorrhage|reduced\s+ejection|preserved\s+ejection|complication\w*|"
+    r"manifestation\w*|polyneuropath\w*|ulcer\w*|gangrene|hyperosmolar\w*|"
+    r"hypoglycemi\w*|exacerbation|aura)\b",
+    re.IGNORECASE,
+)
+
+
+def _split_non_atomic_and(chunk: str) -> list[str]:
+    if not re.search(r"\s+\band\b\s+", chunk, flags=re.IGNORECASE):
+        return [chunk]
+    protected: dict[str, str] = {}
+
+    def _mask(match: re.Match[str]) -> str:
+        key = f"__ATOMIC_AND_{len(protected)}__"
+        protected[key] = match.group(0)
+        return key
+
+    masked = _ATOMIC_AND_PHRASES_RE.sub(_mask, chunk)
+    raw_parts = re.split(r"\s+\band\b\s+", masked, flags=re.IGNORECASE)
+    if len(raw_parts) <= 1:
+        return [chunk]
+    restored: list[str] = []
+    for part in raw_parts:
+        for key, orig in protected.items():
+            part = part.replace(key, orig)
+        cleaned = _clean_clinical_fragment(part)
+        if cleaned:
+            restored.append(cleaned)
+    return restored or [chunk]
+
+
+def _split_exposure_or_with_pairs(chunk: str) -> list[str]:
+    # 1. Condition -> Exposure ("Parkinson disease on levodopa", guarded against "report on X")
+    if m_exp := _COND_TO_EXP_SPLIT_RE.search(chunk):
+        left_raw = chunk[: m_exp.start()].strip()
+        right_raw = chunk[m_exp.end() :].strip()
+        left_words = left_raw.split()
+        is_analytical_on = (
+            m_exp.group("prep").casefold() == "on"
+            and left_words
+            and left_words[-1].casefold().rstrip(",.;:") in _ANALYTICAL_ON_HEADS
+        )
+        if not is_analytical_on:
+            left = _clean_clinical_fragment(left_raw)
+            right = _clean_clinical_fragment(right_raw)
+            if left and right:
+                out: list[str] = []
+                for side in (left, right):
+                    out.extend(_split_exposure_or_with_pairs(side))
+                return out
+
+    # 2. General X with Y ("warfarin with heart failure"), preserving SNOMED compound conditions
+    if m_with := re.search(r"\s+\b(?:with|having|diagnosed\s+with)\b\s+", chunk, re.IGNORECASE):
+        left = _clean_clinical_fragment(chunk[: m_with.start()])
+        right = _clean_clinical_fragment(chunk[m_with.end() :])
+        if left and right:
+            is_compound_snomed = bool(
+                _COMPOUND_COND_LEFT_RE.search(left) and _COMPOUND_QUALIFIER_RIGHT_RE.match(right)
+            )
+            if not is_compound_snomed:
+                return [*_split_exposure_or_with_pairs(left), *_split_exposure_or_with_pairs(right)]
+
+    return [chunk]
+
+
+def _split_compound_inclusion_fragment(fragment: str) -> list[str]:
+    """Split compound conjunctions, clinical events, and exposure-condition cues cleanly."""
+    cleaned_root = _clean_clinical_fragment(fragment)
+    if not cleaned_root:
+        return []
+
+    raw_chunks: list[str] = []
+    if m_both := _BOTH_AND_RE.match(cleaned_root):
+        raw_chunks.extend((m_both.group("arm_a"), m_both.group("arm_b")))
+    else:
+        raw_chunks.append(cleaned_root)
+
+    pieces: list[str] = []
+    seen: set[str] = set()
+    for chunk in raw_chunks:
+        parts = _CLINICAL_EVENT_SPLIT_RE.split(chunk, maxsplit=1)
+        if len(parts) == 2:
+            left = _clean_clinical_fragment(parts[0])
+            right = _clean_clinical_fragment(parts[1])
+            sub_candidates = [left, right] if (left and right) else [chunk]
+        else:
+            sub_candidates = [chunk]
+
+        for sub in sub_candidates:
+            for and_part in _split_non_atomic_and(sub):
+                for leaf in _split_exposure_or_with_pairs(and_part):
+                    cleaned = _clean_clinical_fragment(leaf)
+                    if cleaned:
+                        k = cleaned.casefold()
+                        if k not in seen:
+                            seen.add(k)
+                            pieces.append(cleaned)
+    return pieces
 
 
 def _split_arm_segments(raw_arm_a: str, raw_arm_b: str) -> list[str]:
@@ -632,9 +829,8 @@ class IntentTierRouter:
                     inclusion_phrases.append(coh_clean)
 
             if not inclusion_phrases and outcome_phrase is None:
-                cleaned_inc = _clean_clinical_fragment(residual)
-                if cleaned_inc:
-                    inclusion_phrases.append(cleaned_inc)
+                for inc_piece in _split_compound_inclusion_fragment(residual):
+                    inclusion_phrases.append(inc_piece)
 
         is_pure_modifier_turn = (
             not inclusion_phrases

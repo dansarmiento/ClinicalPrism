@@ -1026,3 +1026,149 @@ def test_critical03_and_high06_router_visit_grounding_complement_disjoint_and_pl
     assert visit_c4.concepts[0].domain_id == OMOPDomain.VISIT
     assert visit_c4.concepts[0].concept_id == 9203
     assert visit_c4.matched_distinct_person_count == 8_607
+
+
+def test_router_compound_splits_and_empty_exclusion_a_minus_empty_equals_a() -> None:
+    router = IntentTierRouter()
+
+    # 1. Compound "both X and Y" and clinical event predicates split in inclusion_phrases
+    d_both = router.route(
+        "How many patients have both essential hypertension and chronic kidney disease?"
+    )
+    assert d_both.inclusion_phrases == ("essential hypertension", "chronic kidney disease")
+
+    d_event = router.route("How many patients with HTN had a heart attack?")
+    assert d_event.inclusion_phrases == ("HTN", "heart attack")
+
+    d_dev = router.route("How many patients with essential hypertension developed stroke?")
+    assert d_dev.inclusion_phrases == ("essential hypertension", "stroke")
+
+    d_proc = router.route("How many patients had a surgical procedure?")
+    assert d_proc.inclusion_phrases == ("surgical procedure",)
+
+    # 2. Exclusion resolving to ZERO_COHORT (n=0) does NOT abort inclusion cohort (A \ ∅ = A)
+    c4_dm = _c4(
+        "cs-dm-inc",
+        "diabetes mellitus",
+        domain=OMOPDomain.CONDITION,
+        concept_ids=(201820,),
+        matched_persons=819,
+    )
+    c4_gdm_zero = _c4(
+        "cs-gdm-exc",
+        "gestational diabetes",
+        domain=OMOPDomain.CONDITION,
+        concept_ids=(4024659,),
+        band=ConfidenceBand.ZERO_COHORT,
+    )
+    resolver = FakeConceptResolver(
+        {
+            "diabetes mellitus": c4_dm,
+            "gestational diabetes": c4_gdm_zero,
+        }
+    )
+    backend = FakeExecutionBackend(
+        results_queue=[
+            TabularResultSet(
+                column_names=("patient_count", "cohort_pct"),
+                rows=((819, 6.94),),
+                row_count=1,
+                enforced_row_limit=5_000,
+            )
+        ]
+    )
+    cfg = OrchestratorConfig()
+    with ClinicalPrismOrchestrator(config=cfg, concept_resolver=resolver, backend=backend) as orch:
+        r_exc = orch.run_turn(
+            OrchestratorTurnRequest(
+                session_id="sess-empty-exc",
+                user_query=(
+                    "How many patients have diabetes mellitus excluding gestational diabetes?"
+                ),
+                turn_index=0,
+            )
+        )
+        assert r_exc.status in (ResponseStatus.SUCCESS, ResponseStatus.SUCCESS_WITH_CAVEATS)
+        assert r_exc.cohort_state is not None
+        assert "empty_exclusions=[gestational diabetes (n=0; A\\∅=A)]" in (
+            r_exc.cohort_state.turn_diff_summary
+        )
+        assert len(r_exc.cohort_state.exclusion_criteria) == 0
+
+        # Standalone gestational diabetes as INCLUSION must still short-circuit to ZERO_COHORT
+        r_inc_zero = orch.run_turn(
+            OrchestratorTurnRequest(
+                session_id="sess-zero-inc",
+                user_query="How many patients have gestational diabetes?",
+                turn_index=0,
+            )
+        )
+        assert r_inc_zero.status == ResponseStatus.ZERO_COHORT
+
+
+def test_router_general_exposure_verbs_dangling_connectors_and_pathway_adjectives() -> None:
+    router = IntentTierRouter()
+
+    # 1. Present/base clinical exposure verbs in cohort refinements ("who also take/receive/use X")
+    d_take = router.route("Restrict to patients who also take atorvastatin")
+    assert d_take.inclusion_phrases == ("atorvastatin",)
+
+    d_recv = router.route("Filter to patients who also receive insulin")
+    assert d_recv.inclusion_phrases == ("insulin",)
+
+    d_use = router.route("Show patients who use albuterol")
+    assert d_use.inclusion_phrases == ("albuterol",)
+
+    # 2. Dangling conjunctions/prepositions after time-series & anomaly cues
+    d_mk = router.route("Show monthly trend and Mann-Kendall anomaly on asthma since 2020")
+    assert d_mk.inclusion_phrases == ("asthma",)
+    assert d_mk.routing.analytical_tier == AnalyticalTier.TIER_2_INFERENTIAL
+
+    # 3. Intervening clinical adjectives before treatment pathways / sequences
+    d_pw = router.route("Show longitudinal drug treatment pathways for atrial fibrillation")
+    assert d_pw.inclusion_phrases == ("atrial fibrillation",)
+    assert d_pw.routing.analytical_tier == AnalyticalTier.TIER_2_INFERENTIAL
+
+    d_seq = router.route("Analyze medication sequences for heart failure")
+    assert d_seq.inclusion_phrases == ("heart failure",)
+    assert d_seq.routing.analytical_tier == AnalyticalTier.TIER_2_INFERENTIAL
+
+    # 4. Internal prepositions & non-pathway biomedical terms preserved cleanly
+    d_cis = router.route("How many patients have carcinoma in situ?")
+    assert d_cis.inclusion_phrases == ("carcinoma in situ",)
+
+    d_dna = router.route("How many patients have DNA sequence variant?")
+    assert d_dna.inclusion_phrases == ("DNA sequence variant",)
+    assert d_dna.routing.analytical_tier == AnalyticalTier.TIER_1_DESCRIPTIVE
+
+
+def test_high01_unseen_clinical_probe_routing_generalization() -> None:
+    router = IntentTierRouter()
+
+    # Probe 1: Exposure adverbs ("currently on") + drug-with-condition splitting
+    d1 = router.route("How many patients are currently on warfarin with heart failure?")
+    assert d1.inclusion_phrases == ("warfarin", "heart failure")
+
+    # Preserve compound SNOMED conditions containing 'with'
+    d1_snomed = router.route("How many patients have diabetes mellitus with neuropathy?")
+    assert d1_snomed.inclusion_phrases == ("diabetes mellitus with neuropathy",)
+
+    # Probe 2: Condition -> Drug ("with <Condition> on <Drug>")
+    d2 = router.route("How many patients with Parkinson disease on levodopa?")
+    assert d2.inclusion_phrases == ("Parkinson disease", "levodopa")
+
+    # Probe 3: General "X and Y" splitting vs atomic clinical "and" phrases
+    d3 = router.route("How many patients have Crohn's disease and ulcerative colitis?")
+    assert d3.inclusion_phrases == ("Crohn's disease", "ulcerative colitis")
+
+    d3_atomic = router.route("How many patients have nausea and vomiting?")
+    assert d3_atomic.inclusion_phrases == ("nausea and vomiting",)
+
+    # Probe 4: Bare biological "pathway" stays Tier 1 (only clinical pathways trigger Tier 2)
+    d4 = router.route("How many patients have disorder of carbohydrate pathway?")
+    assert d4.routing.analytical_tier == AnalyticalTier.TIER_1_DESCRIPTIVE
+    assert d4.inclusion_phrases == ("disorder of carbohydrate pathway",)
+
+    # Probe 5: No stray 'are' on "are currently on ..."
+    d5 = router.route("How many patients are currently on dialysis?")
+    assert d5.inclusion_phrases == ("dialysis",)

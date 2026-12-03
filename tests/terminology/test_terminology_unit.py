@@ -1624,3 +1624,156 @@ def test_sapbert_cls_pooling_behavior_and_hygiene(monkeypatch: pytest.MonkeyPatc
                 assert not mod.startswith(forbidden_prefixes), (
                     f"Forbidden from-import {mod} in {py_file.name}"
                 )
+
+
+def test_trend_domain_agnostic_and_multi_entity_conjunction_event_splits() -> None:
+    # 1. Domain-agnostic "trend" cue must NOT force MEASUREMENT onto Condition entities (dev-t2-02)
+    t2dm_ent = analyze_entity_span(
+        "type 2 diabetes mellitus",
+        context_text="Show the monthly trend of type 2 diabetes mellitus since 2020",
+    )
+    assert t2dm_ent.inferred_domain != OMOPDomain.MEASUREMENT
+
+    # 2. Compound "both X and Y" and clinical event predicates split cleanly (dev-t3-01, dev-t3-03)
+    both_ents = extract_clinical_entities(
+        "How many patients have both essential hypertension and chronic kidney disease?"
+    )
+    assert [e.raw_span for e in both_ents] == [
+        "essential hypertension",
+        "chronic kidney disease",
+    ]
+
+    htn_mi_ents = extract_clinical_entities("How many patients with HTN had a heart attack?")
+    assert [e.canonical_query for e in htn_mi_ents] == ["Essential hypertension", "heart attack"]
+
+    for pred in ("developed", "experienced"):
+        ents = extract_clinical_entities(f"How many patients with type 2 diabetes {pred} stroke?")
+        assert len(ents) == 2
+
+    # 3. Preserve single-entity event phrasing without spurious empty split
+    proc_ents = extract_clinical_entities("How many patients had a surgical procedure?")
+    assert len(proc_ents) == 1
+    assert proc_ents[0].raw_span == "surgical procedure"
+
+
+def test_drug_on_cue_requires_clinical_exposure_anchor() -> None:
+    # Analytical/statistical "on" phrasing must NOT force OMOPDomain.DRUG onto a Condition
+    assert (
+        analyze_entity_span(
+            "asthma",
+            context_text="monthly trend and anomaly on asthma",
+        ).inferred_domain
+        is None
+    )
+    assert (
+        analyze_entity_span(
+            "heart failure",
+            context_text="statistical analysis on heart failure",
+        ).inferred_domain
+        is None
+    )
+    assert (
+        analyze_entity_span(
+            "hypertension",
+            context_text="report on hypertension",
+        ).inferred_domain
+        is None
+    )
+    for analytical_noun in (
+        "trend",
+        "anomaly",
+        "anomalies",
+        "analysis",
+        "test",
+        "report",
+        "study",
+        "data",
+        "statistics",
+        "rates",
+        "effect",
+        "impact",
+        "focus",
+        "check",
+    ):
+        assert (
+            analyze_entity_span(
+                "asthma",
+                context_text=f"Show {analytical_noun} on asthma",
+            ).inferred_domain
+            != OMOPDomain.DRUG
+        )
+
+    # Genuine clinical-exposure "on" anchors MUST continue inferring OMOPDomain.DRUG
+    assert (
+        analyze_entity_span("warfarin", context_text="patients on warfarin").inferred_domain
+        == OMOPDomain.DRUG
+    )
+    assert (
+        analyze_entity_span(
+            "statins",
+            context_text="adults currently on statins",
+        ).inferred_domain
+        == OMOPDomain.DRUG
+    )
+    assert (
+        analyze_entity_span(
+            "metformin",
+            context_text="patients with diabetes who are on metformin",
+        ).inferred_domain
+        == OMOPDomain.DRUG
+    )
+    assert (
+        analyze_entity_span(
+            "metformin",
+            context_text="patients on metformin vs lisinopril",
+        ).inferred_domain
+        == OMOPDomain.DRUG
+    )
+    assert (
+        analyze_entity_span(
+            "albuterol",
+            context_text="Compare patients on albuterol vs. those not on albuterol",
+        ).inferred_domain
+        == OMOPDomain.DRUG
+    )
+    assert (
+        analyze_entity_span(
+            "anticoagulants",
+            context_text="patients on anticoagulants with PE",
+        ).inferred_domain
+        == OMOPDomain.DRUG
+    )
+    pe_ent = analyze_entity_span("PE", context_text="patients on anticoagulants with PE")
+    assert pe_ent.canonical_query == "Pulmonary embolism"
+    assert pe_ent.inferred_domain == OMOPDomain.CONDITION
+
+
+def test_high01_extractor_unseen_probes_condition_on_drug_and_procedures() -> None:
+    # Probe 2: <Condition> on <Drug> splits cleanly and resolves CONDITION + DRUG
+    ents = extract_clinical_entities("patients with Parkinson disease on levodopa")
+    assert [e.raw_span for e in ents] == ["Parkinson disease", "levodopa"]
+    assert ents[0].inferred_domain == OMOPDomain.CONDITION
+    assert ents[1].inferred_domain == OMOPDomain.DRUG
+
+    # Probe 4/analytical "on": report on atrial fibrillation NOT forced to DRUG
+    assert (
+        analyze_entity_span(
+            "atrial fibrillation",
+            context_text="report on atrial fibrillation",
+        ).inferred_domain
+        is None
+    )
+
+    # Probe 5: Non-drug support procedures on "on <X>" NOT forced to DRUG, zero stray 'are'
+    dial_ents = extract_clinical_entities("How many patients are currently on dialysis?")
+    assert [e.raw_span for e in dial_ents] == ["dialysis"]
+    assert dial_ents[0].inferred_domain != OMOPDomain.DRUG
+
+    for proc_term in ("hemodialysis", "mechanical ventilation", "ecmo", "cpap"):
+        assert (
+            analyze_entity_span(
+                proc_term,
+                context_text=f"patients currently on {proc_term}",
+            ).inferred_domain
+            != OMOPDomain.DRUG
+        )

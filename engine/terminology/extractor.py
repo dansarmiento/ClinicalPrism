@@ -229,20 +229,65 @@ HOMONYM_DISAMBIGUATION_RULES: dict[str, tuple[tuple[str, OMOPDomain, re.Pattern[
 
 _HOMONYM_TOKEN_RE = re.compile(r"\b(pe|ms|ra|pd|cp)\b", re.IGNORECASE)
 
+# Analytical/statistical head nouns where "on <condition>" is NOT a drug exposure cue
+_ANALYTICAL_ON_NOUNS: frozenset[str] = frozenset(
+    {
+        "trend",
+        "trends",
+        "anomaly",
+        "anomalies",
+        "analysis",
+        "analyses",
+        "test",
+        "tests",
+        "report",
+        "reports",
+        "study",
+        "studies",
+        "data",
+        "statistics",
+        "rate",
+        "rates",
+        "effect",
+        "effects",
+        "impact",
+        "impacts",
+        "focus",
+        "check",
+        "checks",
+        "detection",
+        "monitoring",
+        "surveillance",
+        "evaluation",
+        "assessment",
+        "summary",
+        "overview",
+        "breakdown",
+        "review",
+        "audit",
+    }
+)
+_NON_DRUG_ON_TARGETS_RE = re.compile(
+    r"\b(?:hemodialysis|dialysis|hemofiltration|mechanical\s+ventilation|ventilation|"
+    r"oxygen(?:\s+therapy)?|ecmo|life\s+support|cpap|bipap)\b",
+    re.IGNORECASE,
+)
+_ON_CUE_RE = re.compile(r"\bon\b", re.IGNORECASE)
+
 # Predicate cues scored by token-distance proximity within clause boundaries (H-1)
 _PREDICATE_DOMAIN_PATTERNS: tuple[tuple[OMOPDomain, re.Pattern[str]], ...] = (
     (
         OMOPDomain.DRUG,
         re.compile(
             r"\b(prescribed|prescriptions?|taking|treated with|receiving|administered|"
-            r"medication\w*|drug\w*|therapy|regimen|dispensed|on)\b",
+            r"medication\w*|drug\w*|therapy|regimen|dispensed)\b",
             re.IGNORECASE,
         ),
     ),
     (
         OMOPDomain.MEASUREMENT,
         re.compile(
-            r"\b(level\w*|lab\w*|test\w*|average|mean|median|trend\w*|reading\w*|"
+            r"\b(level\w*|lab\w*|test\w*|average|mean|median|reading\w*|"
             r"value\w*|measurement\w*|panel|ratio|concentration|score)\b",
             re.IGNORECASE,
         ),
@@ -281,21 +326,25 @@ _OUT_OF_SCOPE_PATTERN = re.compile(
 
 # Clause/conjunction splitters keeping predicate prefixes attached to the following clause
 _CLAUSE_BOUNDARY_RE = re.compile(
-    r"\b(?=(?:with|on|taking|prescribed|diagnosed with|who underwent|undergoing|"
-    r"receiving|treated with|having|and|or|versus|vs\.?|compared to|for)\b)",
+    r"\b(?:with|on|taking|prescribed|diagnosed with|who underwent|undergoing|"
+    r"receiving|treated with|having|had\s+a|had\s+an|developed|experienced|"
+    r"and|or|versus|vs\.?|compared to|for)\b",
     re.IGNORECASE,
 )
 _SENTENCE_SPLIT_RE = re.compile(
     r"\b(?:with|on|taking|prescribed|diagnosed with|who underwent|undergoing|"
-    r"receiving|treated with|having|and|versus|vs\.?|compared to)\b",
+    r"receiving|treated with|having|had\s+a|had\s+an|developed|experienced|"
+    r"and|versus|vs\.?|compared to)\b",
     re.IGNORECASE,
 )
 
 _LEAD_NOISE_RE = re.compile(
     r"^(?:show|list|find|get|count|compare|calculate|plot|what is|what are|"
-    r"how many|patients?|cohort|women|men|adults?|children|individuals?|subjects?|"
-    r"smokers?|nonsmokers?|signs?|symptoms?|cases?|controls?|"
-    r"adult|pediatric|female|male|the|a|an|of|in|for|their|average|mean|median|"
+    r"how many|please|can|could|do|does|did|who|are|is|was|were|be|being|been|"
+    r"currently|previously|actively|recently|also|those|not|"
+    r"patients?|cohort|women|men|adults?|children|individuals?|subjects?|"
+    r"smokers?|nonsmokers?|signs?|symptoms?|cases?|controls?|both|have|had|"
+    r"adult|pediatric|female|male|the|a|an|of|in|for|on|their|average|mean|median|"
     r"latest|recent|history of|diagnosis of|prevalence of|incidence of|rate of|"
     r"level of|levels of)\b[\s,:-]*",
     re.IGNORECASE,
@@ -320,8 +369,69 @@ _STOP_NOUNS: frozenset[str] = frozenset(
         "symptoms",
         "cases",
         "controls",
+        "who",
+        "are",
+        "is",
+        "was",
+        "were",
+        "be",
+        "being",
+        "been",
+        "currently",
+        "previously",
+        "actively",
+        "recently",
+        "also",
+        "those",
+        "not",
+        "do",
+        "does",
+        "did",
+        "can",
+        "could",
+        "please",
     }
 )
+
+
+def _is_analytical_on(text: str, on_start: int) -> bool:
+    """Return True when 'on' at `on_start` follows an analytical/statistical noun."""
+    prefix_tokens = re.findall(r"[A-Za-z0-9]+", text[:on_start])
+    if not prefix_tokens:
+        return False
+    return prefix_tokens[-1].casefold() in _ANALYTICAL_ON_NOUNS
+
+
+def _split_clauses_with_offsets(context_text: str) -> list[tuple[int, str]]:
+    """Split context_text into (start_offset, clause_text) keeping 'on' analytical uses intact."""
+    cut_points: list[int] = [0]
+    for m in _CLAUSE_BOUNDARY_RE.finditer(context_text):
+        if m.group(0).casefold() == "on" and _is_analytical_on(context_text, m.start()):
+            continue
+        if m.start() > cut_points[-1]:
+            cut_points.append(m.start())
+    cut_points.append(len(context_text))
+    clauses: list[tuple[int, str]] = []
+    for start, end in zip(cut_points[:-1], cut_points[1:], strict=True):
+        raw = context_text[start:end]
+        stripped = raw.strip()
+        if stripped:
+            leading_ws = len(raw) - len(raw.lstrip())
+            clauses.append((start + leading_ws, stripped))
+    return clauses
+
+
+def _split_sentences_respecting_on(text: str) -> list[str]:
+    """Split query text across clause connectors while keeping analytical 'on' intact."""
+    parts: list[str] = []
+    last = 0
+    for m in _SENTENCE_SPLIT_RE.finditer(text):
+        if m.group(0).casefold() == "on" and _is_analytical_on(text, m.start()):
+            continue
+        parts.append(text[last : m.start()])
+        last = m.end()
+    parts.append(text[last:])
+    return parts
 
 
 @dataclass(frozen=True, slots=True)
@@ -383,11 +493,13 @@ def infer_domain_from_context(
         return suffix_domain
 
     # Find the local clause containing `span` so predicates from adjacent clauses do not bleed over.
-    clauses = [c.strip() for c in _CLAUSE_BOUNDARY_RE.split(context_text) if c.strip()]
+    clauses = _split_clauses_with_offsets(context_text)
+    target_offset = 0
     target_clause = cleaned_span
     span_re = re.compile(rf"\b{re.escape(cleaned_span)}\b", re.IGNORECASE)
-    for clause in clauses:
+    for offset, clause in clauses:
         if span_re.search(clause):
+            target_offset = offset
             target_clause = clause
             break
 
@@ -413,6 +525,21 @@ def infer_domain_from_context(
             if gap <= 4 and (best_distance is None or gap < best_distance):
                 best_distance = gap
                 best_domain = domain
+
+    # Evaluate guarded "on <X>" drug cue separately from analytical nouns & non-drug procedures
+    if not _NON_DRUG_ON_TARGETS_RE.search(cleaned_span):
+        for on_cue in _ON_CUE_RE.finditer(target_clause):
+            c_start, c_end = on_cue.span()
+            if c_end > span_start:
+                continue
+            gap = len(target_clause[c_end:span_start].split())
+            if (
+                gap <= 4
+                and not _is_analytical_on(context_text, target_offset + c_start)
+                and (best_distance is None or gap < best_distance)
+            ):
+                best_distance = gap
+                best_domain = OMOPDomain.DRUG
 
     return best_domain
 
@@ -585,12 +712,13 @@ def extract_clinical_entities(
 
     stripped_core, _ = _strip_admin_suffix(cleaned_query)
     lowered = stripped_core.casefold()
-    # Direct acronym, homonym, ATC shortcut, or concise clinical phrase without clause splitters
+    raw_parts = _split_sentences_respecting_on(cleaned_query)
+    # Direct acronym, homonym, ATC shortcut, or concise clinical phrase without active clause splits
     if (
         lowered in ACRONYM_EXPANSIONS
         or lowered in EXACT_ATC_CLASS_SHORTCUTS
         or lowered in HOMONYM_DISAMBIGUATION_RULES
-        or not _SENTENCE_SPLIT_RE.search(cleaned_query)
+        or len(raw_parts) <= 1
     ):
         stripped = _strip_leading_noise(cleaned_query) or cleaned_query
         return (
@@ -600,8 +728,6 @@ def extract_clinical_entities(
                 domain_hint=domain_hint,
             ),
         )
-
-    raw_parts = _SENTENCE_SPLIT_RE.split(cleaned_query)
     entities: list[ExtractedEntity] = []
     seen_spans: set[str] = set()
     for part in raw_parts:

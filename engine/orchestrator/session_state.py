@@ -546,8 +546,12 @@ class SessionCohortStateManager:
         if outcome_c4 is not None:
             all_turn_c4s.append(outcome_c4)
 
-        # Hard Phase 3 Refusal Short-Circuit Check (never mutate C5 on refusal!)
-        for cs in all_turn_c4s:
+        # Hard Phase 3 Refusal Short-Circuit Check (never mutate C5 on refusal!).
+        # Empty exclusion sets (A \ ∅ = A) must NOT abort the active inclusion cohort.
+        required_turn_c4s = [*resolved_inc, *resolved_arms]
+        if outcome_c4 is not None:
+            required_turn_c4s.append(outcome_c4)
+        for cs in required_turn_c4s:
             sc_status = _short_circuit_for_band(cs.confidence_band)
             if sc_status is not None:
                 return Stage2TransitionResult(
@@ -560,11 +564,31 @@ class SessionCohortStateManager:
                     newly_resolved_count=len(newly_resolved),
                     reused_locked_count=reused_count,
                 )
+        for cs in resolved_exc:
+            if cs.confidence_band in (ConfidenceBand.AMBIGUOUS, ConfidenceBand.ABSTAIN):
+                sc_status = _short_circuit_for_band(cs.confidence_band)
+                return Stage2TransitionResult(
+                    short_circuit_status=sc_status,
+                    short_circuit_reason=(
+                        f"Phase 3 returned {cs.confidence_band.value} for exclusion "
+                        f"'{cs.entity_span}'."
+                    ),
+                    cohort_state=latest_state,
+                    active_concept_sets=tuple(all_turn_c4s),
+                    newly_resolved_count=len(newly_resolved),
+                    reused_locked_count=reused_count,
+                )
 
-        # Lock all newly verified HIGH-confidence C4 contracts in SessionStore.
-        if newly_resolved:
-            self._store.lock_concept_sets(session_id, newly_resolved)
-            for cs in newly_resolved:
+        active_exc = [cs for cs in resolved_exc if cs.confidence_band == ConfidenceBand.HIGH]
+        empty_exc = [cs for cs in resolved_exc if cs.confidence_band == ConfidenceBand.ZERO_COHORT]
+
+        # Lock ONLY newly verified HIGH-confidence C4 contracts in SessionStore.
+        high_newly_resolved = [
+            cs for cs in newly_resolved if cs.confidence_band == ConfidenceBand.HIGH
+        ]
+        if high_newly_resolved:
+            self._store.lock_concept_sets(session_id, high_newly_resolved)
+            for cs in high_newly_resolved:
                 locked_registry[cs.concept_set_id] = cs
 
         # 4. Build immutable next SessionCohortState version.
@@ -596,7 +620,7 @@ class SessionCohortStateManager:
                     concept_set_id=cs.concept_set_id,
                     label=cs.entity_span,
                 )
-                for cs in resolved_exc
+                for cs in active_exc
             ]
             comparison_arms: list[ComparisonArmSpec] = []
             granularity = directive.routing.requested_granularity or TemporalGranularity.NONE
@@ -625,7 +649,7 @@ class SessionCohortStateManager:
 
             exclusion_criteria = list(latest_state.exclusion_criteria)
             existing_exc_ids = {c.concept_set_id for c in exclusion_criteria}
-            for cs in resolved_exc:
+            for cs in active_exc:
                 if cs.concept_set_id not in existing_exc_ids:
                     exclusion_criteria.append(
                         CohortFilterCriterion(
@@ -674,8 +698,14 @@ class SessionCohortStateManager:
 
         if resolved_inc:
             diff_parts.append("included=[" + ", ".join(cs.entity_span for cs in resolved_inc) + "]")
-        if resolved_exc:
-            diff_parts.append("excluded=[" + ", ".join(cs.entity_span for cs in resolved_exc) + "]")
+        if active_exc:
+            diff_parts.append("excluded=[" + ", ".join(cs.entity_span for cs in active_exc) + "]")
+        if empty_exc:
+            diff_parts.append(
+                "empty_exclusions=["
+                + ", ".join(f"{cs.entity_span} (n=0; A\\∅=A)" for cs in empty_exc)
+                + "]"
+            )
         if comparison_arms:
             diff_parts.append("arms=[" + " vs ".join(arm.label for arm in comparison_arms) + "]")
         if outcome_c4 is not None:

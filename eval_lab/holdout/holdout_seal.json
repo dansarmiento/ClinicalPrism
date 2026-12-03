@@ -1,0 +1,9 @@
+{
+  "schema_version": "1.0.0",
+  "manifest_id": "env-manifest-m2-fe1d49f51391",
+  "benchmark_relpath": "eval_lab/holdout/benchmark_holdout.json",
+  "sha256": "51c6075be3ddf446b7d63184a7ce0e6501d90fc8e33e70bf2ac06e5edc54c933",
+  "case_count": 18,
+  "sealed_at_utc": "2026-12-03T03:28:57.348512+00:00",
+  "sealed": true
+}

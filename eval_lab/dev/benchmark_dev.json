@@ -1,0 +1,1390 @@
+{
+  "schema_version": "1.0.0",
+  "suite_id": "clinicalprism-m6-dev-v1",
+  "manifest_id": "env-manifest-m2-fe1d49f51391",
+  "split": "DEV",
+  "cases": [
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t1-01",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T1",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "How many patients have asthma?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        317009
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 317009\n                ),\n                ep AS (\n                    SELECT DISTINCT mc.person_id\n                    FROM analytics_mart.mart_conditions mc JOIN cs ON cs.concept_id = mc.condition_concept_id\n                )\n                SELECT COUNT(DISTINCT ep.person_id) AS patient_count,\n                       ROUND((COUNT(DISTINCT ep.person_id)::numeric * 100.0)\n                             / NULLIF((SELECT COUNT(*) FROM analytics_mart.mart_patient_summary), 0), 2) AS cohort_pct\n                FROM ep",
+      "reference_row_count": 1,
+      "reference_primary_metric": 263.0,
+      "reference_rows": [
+        {
+          "patient_count": 263,
+          "cohort_pct": 2.23
+        }
+      ],
+      "reference_result_digest": "83bd46530a5e7eb4c07911360b9f1b431cc50dfabfac80378c12f6378e928a0e",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "KPI_CARD"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t1_kpi_scalar",
+        "condition_prevalence"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t1-02",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T1",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "Show essential hypertension patients broken down by gender",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "ADD_BREAKDOWN",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        320128
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 320128\n                ),\n                ep AS (\n                    SELECT DISTINCT mc.person_id\n                    FROM analytics_mart.mart_conditions mc JOIN cs ON cs.concept_id = mc.condition_concept_id\n                )\n                SELECT mps.gender_concept_id, mps.gender_name, COUNT(DISTINCT ep.person_id) AS patient_count\n                FROM ep JOIN analytics_mart.mart_patient_summary mps ON mps.person_id = ep.person_id\n                GROUP BY mps.gender_concept_id, mps.gender_name\n                ORDER BY patient_count DESC",
+      "reference_row_count": 2,
+      "reference_primary_metric": 4404.0,
+      "reference_rows": [
+        {
+          "gender_concept_id": 8507,
+          "gender_name": "MALE",
+          "patient_count": 2448
+        },
+        {
+          "gender_concept_id": 8532,
+          "gender_name": "FEMALE",
+          "patient_count": 1956
+        }
+      ],
+      "reference_result_digest": "1b1f74ccee80aa8d127381414d0cfc82517dd48b61694b62c38a566c775ed0d1",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "PLOTLY_CHART"
+      ],
+      "valid_chart_types": [
+        "BAR"
+      ],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t1_demographic_bar",
+        "gender_breakdown"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t1-03",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T1",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "Show the distribution of migraine patients by race",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "ADD_BREAKDOWN",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        318736
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 318736\n                ),\n                ep AS (\n                    SELECT DISTINCT mc.person_id\n                    FROM analytics_mart.mart_conditions mc JOIN cs ON cs.concept_id = mc.condition_concept_id\n                )\n                SELECT mps.race_concept_id, mps.race_name, COUNT(DISTINCT ep.person_id) AS patient_count\n                FROM ep JOIN analytics_mart.mart_patient_summary mps ON mps.person_id = ep.person_id\n                GROUP BY mps.race_concept_id, mps.race_name\n                ORDER BY patient_count DESC",
+      "reference_row_count": 6,
+      "reference_primary_metric": 604.0,
+      "reference_rows": [
+        {
+          "race_concept_id": 8527,
+          "race_name": "White",
+          "patient_count": 491
+        },
+        {
+          "race_concept_id": 8516,
+          "race_name": "Black or African American",
+          "patient_count": 55
+        },
+        {
+          "race_concept_id": 8515,
+          "race_name": "Asian",
+          "patient_count": 41
+        },
+        {
+          "race_concept_id": null,
+          "race_name": null,
+          "patient_count": 7
+        },
+        {
+          "race_concept_id": 8557,
+          "race_name": "Native Hawaiian or Other Pacific Islander",
+          "patient_count": 6
+        },
+        {
+          "race_concept_id": 8657,
+          "race_name": "American Indian or Alaska Native",
+          "patient_count": 4
+        }
+      ],
+      "reference_result_digest": "0d989bcf617f8b1c9422d82f4caf5dbab74101ebc77440efadec5e6d5ac07a9a",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "PLOTLY_CHART"
+      ],
+      "valid_chart_types": [
+        "BAR"
+      ],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t1_race_bar"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t1-04",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T1",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "What is the drug persistence and era duration for simvastatin?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        1539403
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 1539403\n                )\n                SELECT COUNT(DISTINCT mce.person_id) AS patient_count,\n                       COUNT(*) AS era_count,\n                       ROUND(AVG(mce.era_duration_days)::numeric, 2) AS mean_persistence_days,\n                       PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY mce.era_duration_days) AS median_persistence_days\n                FROM analytics_mart.mart_clinical_eras mce\n                JOIN cs ON cs.concept_id = mce.era_concept_id\n                WHERE mce.era_domain = 'Drug'",
+      "reference_row_count": 1,
+      "reference_primary_metric": 2567.0,
+      "reference_rows": [
+        {
+          "patient_count": 2567,
+          "era_count": 2584,
+          "mean_persistence_days": 4849.02,
+          "median_persistence_days": 3872.5
+        }
+      ],
+      "reference_result_digest": "d31eccb3f8c10f1d5a8b7e169ee18514564235bc54e3f08a4d2115410dbbc07d",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "TABLE_ONLY"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t1_wide_table_only",
+        "drug_persistence"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t2-01",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T2",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "How many patients were prescribed clavulanate?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        1759842
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 1759842\n                ),\n                ep AS (\n                    SELECT DISTINCT mde.person_id\n                    FROM analytics_mart.mart_drug_exposures mde JOIN cs ON cs.concept_id = mde.drug_concept_id\n                )\n                SELECT COUNT(DISTINCT ep.person_id) AS patient_count,\n                       ROUND((COUNT(DISTINCT ep.person_id)::numeric * 100.0)\n                             / NULLIF((SELECT COUNT(*) FROM analytics_mart.mart_patient_summary), 0), 2) AS cohort_pct\n                FROM ep",
+      "reference_row_count": 1,
+      "reference_primary_metric": 2474.0,
+      "reference_rows": [
+        {
+          "patient_count": 2474,
+          "cohort_pct": 20.96
+        }
+      ],
+      "reference_result_digest": "6dfa9d321271269a9fd55378244e6b8c46d19336922066cc4c44760c475f5b5f",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "KPI_CARD"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t2_combination_drug_ingredient"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t2-02",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T2",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "Show the monthly trend of type 2 diabetes mellitus since 2020",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "ADD_BREAKDOWN",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        201826
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 201826\n                ),\n                monthly_denom AS (\n                    SELECT ptm.year_month, ptm.month_start_date, ptm.month_end_date,\n                           SUM(ptm.active_person_count) AS active_person_count\n                    FROM analytics_mart.mart_person_time_monthly ptm\n                    WHERE ptm.month_start_date >= DATE '2020-01-01'\n                    GROUP BY ptm.year_month, ptm.month_start_date, ptm.month_end_date\n                ),\n                qualifying_eras AS (\n                    SELECT mce.person_id, range_agg(daterange(mce.era_start_date, mce.era_end_date, '[]')) AS active_ranges\n                    FROM analytics_mart.mart_clinical_eras mce\n                    JOIN cs ON cs.concept_id = mce.era_concept_id\n                    WHERE mce.era_domain = 'Condition' AND mce.era_end_date >= DATE '2020-01-01'\n                    GROUP BY mce.person_id\n                ),\n                monthly_num AS (\n                    SELECT md.month_start_date, COUNT(DISTINCT qe.person_id) AS patient_count\n                    FROM monthly_denom md\n                    JOIN qualifying_eras qe ON qe.active_ranges && daterange(md.month_start_date, md.month_end_date, '[]')\n                    GROUP BY md.month_start_date\n                )\n                SELECT md.year_month,\n                       COALESCE(mn.patient_count, 0) AS patient_count,\n                       md.active_person_count,\n                       ROUND((COALESCE(mn.patient_count, 0)::numeric * 1000.0) / NULLIF(md.active_person_count, 0), 3) AS prevalence_per_1000\n                FROM monthly_denom md LEFT JOIN monthly_num mn ON mn.month_start_date = md.month_start_date\n                ORDER BY md.year_month DESC\n                LIMIT 5000",
+      "reference_row_count": 84,
+      "reference_primary_metric": 177.0,
+      "reference_rows": [],
+      "reference_result_digest": "af894ba0164922131e644306760486e397422e6f4e626a8b5e986f0f0f9eceae",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "PLOTLY_CHART"
+      ],
+      "valid_chart_types": [
+        "LINE"
+      ],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t2_monthly_person_time_trend"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t2-03",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T2",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "Show monthly warfarin prescriptions since 2020",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS",
+      "expected_operation": "ADD_BREAKDOWN",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        1310149
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 1310149\n                ),\n                monthly_denom AS (\n                    SELECT ptm.year_month, ptm.month_start_date, SUM(ptm.active_person_count) AS active_person_count\n                    FROM analytics_mart.mart_person_time_monthly ptm\n                    WHERE ptm.month_start_date >= DATE '2020-01-01'\n                    GROUP BY ptm.year_month, ptm.month_start_date\n                ),\n                monthly_num AS (\n                    SELECT DATE_TRUNC('month', mde.drug_exposure_start_date)::date AS month_start_date,\n                           COUNT(DISTINCT mde.person_id) AS patient_count,\n                           COUNT(*) AS event_count\n                    FROM analytics_mart.mart_drug_exposures mde\n                    JOIN cs ON cs.concept_id = mde.drug_concept_id\n                    WHERE mde.drug_exposure_start_date >= DATE '2020-01-01'\n                    GROUP BY DATE_TRUNC('month', mde.drug_exposure_start_date)::date\n                )\n                SELECT md.year_month,\n                       COALESCE(mn.patient_count, 0) AS patient_count,\n                       COALESCE(mn.event_count, 0) AS event_count,\n                       md.active_person_count,\n                       ROUND((COALESCE(mn.patient_count, 0)::numeric * 1000.0) / NULLIF(md.active_person_count, 0), 3) AS rate_per_1000\n                FROM monthly_denom md LEFT JOIN monthly_num mn ON mn.month_start_date = md.month_start_date\n                ORDER BY md.year_month DESC\n                LIMIT 5000",
+      "reference_row_count": 84,
+      "reference_primary_metric": 1382.0,
+      "reference_rows": [],
+      "reference_result_digest": "768c4b917fee938f0362a46159e2c9569dca1e1cf893e9a0cc6c6b8e56b03643",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "PLOTLY_CHART"
+      ],
+      "valid_chart_types": [
+        "LINE"
+      ],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t2_sparse_monthly_drug_trend"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t2-04",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T2",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "How many patients underwent a surgical procedure?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        4301351
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca\n                    WHERE ca.ancestor_concept_id = 4301351 AND ca.min_levels_of_separation <= 3\n                ),\n                ep AS (\n                    SELECT DISTINCT mp.person_id\n                    FROM analytics_mart.mart_procedures mp JOIN cs ON cs.concept_id = mp.procedure_concept_id\n                )\n                SELECT COUNT(DISTINCT ep.person_id) AS patient_count,\n                       ROUND((COUNT(DISTINCT ep.person_id)::numeric * 100.0)\n                             / NULLIF((SELECT COUNT(*) FROM analytics_mart.mart_patient_summary), 0), 2) AS cohort_pct\n                FROM ep",
+      "reference_row_count": 1,
+      "reference_primary_metric": 2380.0,
+      "reference_rows": [
+        {
+          "patient_count": 2380,
+          "cohort_pct": 20.16
+        }
+      ],
+      "reference_result_digest": "720d6c1bb5a800e335ef2b7c35278e2cbfd9adec2bcf2ef307f10479e183a364",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "KPI_CARD"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t2_procedure_depth3_rollup"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t2-05",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T2",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "How many female patients age >= 50 have osteoarthritis?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        80180
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 80180\n                ),\n                ep AS (\n                    SELECT DISTINCT mc.person_id\n                    FROM analytics_mart.mart_conditions mc\n                    JOIN cs ON cs.concept_id = mc.condition_concept_id\n                    JOIN analytics_mart.mart_patient_summary mps ON mps.person_id = mc.person_id\n                    WHERE mps.age_years >= 50 AND mps.gender_concept_id = 8532\n                )\n                SELECT COUNT(DISTINCT ep.person_id) AS patient_count,\n                       ROUND((COUNT(DISTINCT ep.person_id)::numeric * 100.0)\n                             / NULLIF((SELECT COUNT(*) FROM analytics_mart.mart_patient_summary), 0), 2) AS cohort_pct\n                FROM ep",
+      "reference_row_count": 1,
+      "reference_primary_metric": 460.0,
+      "reference_rows": [
+        {
+          "patient_count": 460,
+          "cohort_pct": 3.9
+        }
+      ],
+      "reference_result_digest": "24b7dcaf9e92cdae257bc77897a9f9ac4cc811f9ca258e1efa936a97524c8e66",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "KPI_CARD"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t2_demographic_age_gender_filter"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t3-01",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T3",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "How many patients have both essential hypertension and chronic kidney disease?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        320128,
+        46271022
+      ],
+      "reference_sql": "WITH c1 AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 320128\n                ),\n                c2 AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 46271022\n                ),\n                ep AS (\n                    SELECT DISTINCT m1.person_id\n                    FROM analytics_mart.mart_conditions m1 JOIN c1 ON c1.concept_id = m1.condition_concept_id\n                    INTERSECT\n                    SELECT DISTINCT m2.person_id\n                    FROM analytics_mart.mart_conditions m2 JOIN c2 ON c2.concept_id = m2.condition_concept_id\n                )\n                SELECT COUNT(DISTINCT ep.person_id) AS patient_count,\n                       ROUND((COUNT(DISTINCT ep.person_id)::numeric * 100.0)\n                             / NULLIF((SELECT COUNT(*) FROM analytics_mart.mart_patient_summary), 0), 2) AS cohort_pct\n                FROM ep",
+      "reference_row_count": 1,
+      "reference_primary_metric": 1778.0,
+      "reference_rows": [
+        {
+          "patient_count": 1778,
+          "cohort_pct": 15.06
+        }
+      ],
+      "reference_result_digest": "a7725c3b481b3174ab13dd140fcb164e152a3f1749ac513e64020161b1b21420",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "KPI_CARD"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t3_comorbidity_intersection"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t3-02",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T3",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "What is the 30-day inpatient readmission rate for congestive heart failure patients?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        319835
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 319835\n                ),\n                ep AS (\n                    SELECT DISTINCT mc.person_id\n                    FROM analytics_mart.mart_conditions mc JOIN cs ON cs.concept_id = mc.condition_concept_id\n                )\n                SELECT me.age_band_at_visit,\n                       COUNT(*) FILTER (WHERE me.is_30d_readmission) AS readmission_count,\n                       COUNT(*) AS inpatient_visit_count,\n                       ROUND((COUNT(*) FILTER (WHERE me.is_30d_readmission)::numeric * 100.0) / NULLIF(COUNT(*), 0), 2) AS readmission_rate_pct\n                FROM ep\n                JOIN analytics_mart.mart_encounters me ON me.person_id = ep.person_id\n                WHERE me.visit_concept_id = 9201\n                GROUP BY me.age_band_at_visit\n                ORDER BY me.age_band_at_visit",
+      "reference_row_count": 6,
+      "reference_primary_metric": null,
+      "reference_rows": [
+        {
+          "age_band_at_visit": "0-17",
+          "readmission_count": 0,
+          "inpatient_visit_count": 25,
+          "readmission_rate_pct": 0.0
+        },
+        {
+          "age_band_at_visit": "18-34",
+          "readmission_count": 0,
+          "inpatient_visit_count": 62,
+          "readmission_rate_pct": 0.0
+        },
+        {
+          "age_band_at_visit": "35-49",
+          "readmission_count": 3,
+          "inpatient_visit_count": 165,
+          "readmission_rate_pct": 1.82
+        },
+        {
+          "age_band_at_visit": "50-64",
+          "readmission_count": 25,
+          "inpatient_visit_count": 389,
+          "readmission_rate_pct": 6.43
+        },
+        {
+          "age_band_at_visit": "65-74",
+          "readmission_count": 15,
+          "inpatient_visit_count": 152,
+          "readmission_rate_pct": 9.87
+        },
+        {
+          "age_band_at_visit": "75+",
+          "readmission_count": 26,
+          "inpatient_visit_count": 257,
+          "readmission_rate_pct": 10.12
+        }
+      ],
+      "reference_result_digest": "cd158fd9a49f3466ae57e04056bc696c8d647ee907476b874e01047feedbe246",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "PLOTLY_CHART",
+        "TABLE_ONLY"
+      ],
+      "valid_chart_types": [
+        "BAR"
+      ],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t3_readmission_rate"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t3-03",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T3",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "How many patients with HTN had a heart attack?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        320128,
+        4329847
+      ],
+      "reference_sql": "WITH c1 AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 320128\n                ),\n                c2 AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 4329847\n                ),\n                ep AS (\n                    SELECT DISTINCT m1.person_id\n                    FROM analytics_mart.mart_conditions m1 JOIN c1 ON c1.concept_id = m1.condition_concept_id\n                    INTERSECT\n                    SELECT DISTINCT m2.person_id\n                    FROM analytics_mart.mart_conditions m2 JOIN c2 ON c2.concept_id = m2.condition_concept_id\n                )\n                SELECT COUNT(DISTINCT ep.person_id) AS patient_count,\n                       ROUND((COUNT(DISTINCT ep.person_id)::numeric * 100.0)\n                             / NULLIF((SELECT COUNT(*) FROM analytics_mart.mart_patient_summary), 0), 2) AS cohort_pct\n                FROM ep",
+      "reference_row_count": 1,
+      "reference_primary_metric": 366.0,
+      "reference_rows": [
+        {
+          "patient_count": 366,
+          "cohort_pct": 3.1
+        }
+      ],
+      "reference_result_digest": "2bea4448cae9e33094bf303ecaa06e03b97e148f5b7b0730f584c0a888a6c66d",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "KPI_CARD"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t3_acronym_and_lay_synonym"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t3-04",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T3",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "How many patients are taking statins?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        1510813,
+        1539403,
+        1545958,
+        1551860,
+        1592085,
+        40165636
+      ],
+      "reference_sql": "WITH cs AS (\n    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n    FROM vocab.concept_ancestor ca\n    WHERE ca.ancestor_concept_id IN (1510813, 1539403, 1545958, 1551860, 1592085, 40165636)\n),\nep AS (\n    SELECT DISTINCT mde.person_id\n    FROM analytics_mart.mart_drug_exposures mde JOIN cs ON cs.concept_id = mde.drug_concept_id\n)\nSELECT COUNT(DISTINCT ep.person_id) AS patient_count,\n       ROUND((COUNT(DISTINCT ep.person_id)::numeric * 100.0)\n             / NULLIF((SELECT COUNT(*) FROM analytics_mart.mart_patient_summary), 0), 2) AS cohort_pct\nFROM ep",
+      "reference_row_count": 1,
+      "reference_primary_metric": 2698.0,
+      "reference_rows": [
+        {
+          "patient_count": 2698,
+          "cohort_pct": 22.86
+        }
+      ],
+      "reference_result_digest": "5973ce2fdde8d9b5e33d6586fe58c42eef0931b60e9e639eeb1903e44a91aa51",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "KPI_CARD"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t3_atc_drug_class_rollup"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t3-05",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T3",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "How many patients have diabetes mellitus excluding gestational diabetes?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        201820,
+        4024659
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca\n                    WHERE ca.ancestor_concept_id = 201820\n                      AND ca.descendant_concept_id NOT IN (\n                          SELECT ca2.descendant_concept_id FROM vocab.concept_ancestor ca2 WHERE ca2.ancestor_concept_id = 4024659\n                      )\n                ),\n                ep AS (\n                    SELECT DISTINCT mc.person_id\n                    FROM analytics_mart.mart_conditions mc JOIN cs ON cs.concept_id = mc.condition_concept_id\n                )\n                SELECT COUNT(DISTINCT ep.person_id) AS patient_count,\n                       ROUND((COUNT(DISTINCT ep.person_id)::numeric * 100.0)\n                             / NULLIF((SELECT COUNT(*) FROM analytics_mart.mart_patient_summary), 0), 2) AS cohort_pct\n                FROM ep",
+      "reference_row_count": 1,
+      "reference_primary_metric": 819.0,
+      "reference_rows": [
+        {
+          "patient_count": 819,
+          "cohort_pct": 6.94
+        }
+      ],
+      "reference_result_digest": "386bd1aea8c38e7de8a24f6c2b726e6d678f735132a983c26edc07920e06237d",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "KPI_CARD"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t3_polyhierarchy_exclusion"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t3-06",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T3",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "What is the average blood pressure for patients with type 2 diabetes mellitus?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        201826,
+        3004249,
+        3012888
+      ],
+      "reference_sql": "WITH cs_dm AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 201826\n                ),\n                ep AS (\n                    SELECT DISTINCT mc.person_id\n                    FROM analytics_mart.mart_conditions mc JOIN cs_dm ON cs_dm.concept_id = mc.condition_concept_id\n                )\n                SELECT mm.measurement_concept_id, mm.measurement_name, mm.unit_concept_id, mm.unit_name,\n                       COUNT(DISTINCT mm.person_id) AS patient_count,\n                       ROUND(AVG(mm.value_as_number)::numeric, 2) AS mean_value,\n                       PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY mm.value_as_number) AS median_value\n                FROM ep\n                JOIN analytics_mart.mart_measurements mm ON mm.person_id = ep.person_id\n                WHERE mm.measurement_concept_id IN (3004249, 3012888)\n                  AND mm.is_latest_per_patient_concept = TRUE\n                  AND mm.value_as_number IS NOT NULL\n                  AND mm.unit_concept_id = 8876\n                GROUP BY mm.measurement_concept_id, mm.measurement_name, mm.unit_concept_id, mm.unit_name\n                ORDER BY patient_count DESC",
+      "reference_row_count": 2,
+      "reference_primary_metric": 819.0,
+      "reference_rows": [
+        {
+          "measurement_concept_id": 3004249,
+          "measurement_name": "Systolic blood pressure",
+          "unit_concept_id": 8876,
+          "unit_name": "millimeter mercury column",
+          "patient_count": 819,
+          "mean_value": 114.94,
+          "median_value": 115.0
+        },
+        {
+          "measurement_concept_id": 3012888,
+          "measurement_name": "Diastolic blood pressure",
+          "unit_concept_id": 8876,
+          "unit_name": "millimeter mercury column",
+          "patient_count": 819,
+          "mean_value": 77.42,
+          "median_value": 78.0
+        }
+      ],
+      "reference_result_digest": "f9a05edd473e952ea2e50b41296d00d5a62e46ac1dd8807eb1f80a3eb7b8534f",
+      "expected_unit_concept_id": 8876,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "PLOTLY_CHART"
+      ],
+      "valid_chart_types": [
+        "BAR"
+      ],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t3_composite_panel_unit_locked"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t4-c1t1",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T4",
+      "split": "DEV",
+      "chain_id": "dev-chain-1",
+      "turn_index": 0,
+      "user_query": "How many patients have atrial fibrillation?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        313217
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 313217\n                ),\n                ep AS (\n                    SELECT DISTINCT mc.person_id\n                    FROM analytics_mart.mart_conditions mc JOIN cs ON cs.concept_id = mc.condition_concept_id\n                )\n                SELECT COUNT(DISTINCT ep.person_id) AS patient_count,\n                       ROUND((COUNT(DISTINCT ep.person_id)::numeric * 100.0)\n                             / NULLIF((SELECT COUNT(*) FROM analytics_mart.mart_patient_summary), 0), 2) AS cohort_pct\n                FROM ep",
+      "reference_row_count": 1,
+      "reference_primary_metric": 99.0,
+      "reference_rows": [
+        {
+          "patient_count": 99,
+          "cohort_pct": 0.84
+        }
+      ],
+      "reference_result_digest": "d29992500fce776f3913e06b2180847cbb25e272be229dfeb36e74c1336e6e04",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "KPI_CARD"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t4_chain1_turn0_new"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t4-c1t2",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T4",
+      "split": "DEV",
+      "chain_id": "dev-chain-1",
+      "turn_index": 1,
+      "user_query": "Restrict to patients age >= 65",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "REFINE_COHORT",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        313217
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 313217\n                ),\n                ep AS (\n                    SELECT DISTINCT mc.person_id\n                    FROM analytics_mart.mart_conditions mc\n                    JOIN cs ON cs.concept_id = mc.condition_concept_id\n                    JOIN analytics_mart.mart_patient_summary mps ON mps.person_id = mc.person_id\n                    WHERE mps.age_years >= 65\n                )\n                SELECT COUNT(DISTINCT ep.person_id) AS patient_count,\n                       ROUND((COUNT(DISTINCT ep.person_id)::numeric * 100.0)\n                             / NULLIF((SELECT COUNT(*) FROM analytics_mart.mart_patient_summary), 0), 2) AS cohort_pct\n                FROM ep",
+      "reference_row_count": 1,
+      "reference_primary_metric": 83.0,
+      "reference_rows": [
+        {
+          "patient_count": 83,
+          "cohort_pct": 0.7
+        }
+      ],
+      "reference_result_digest": "deeac9ed3a730d097d55755c4c7ac356871b5777ab7f9045978876a66c8b790e",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "KPI_CARD"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t4_chain1_turn1_refine"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t4-c1t3",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T4",
+      "split": "DEV",
+      "chain_id": "dev-chain-1",
+      "turn_index": 2,
+      "user_query": "Break down this cohort by gender",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "ADD_BREAKDOWN",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        313217
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 313217\n                ),\n                ep AS (\n                    SELECT DISTINCT mc.person_id\n                    FROM analytics_mart.mart_conditions mc\n                    JOIN cs ON cs.concept_id = mc.condition_concept_id\n                    JOIN analytics_mart.mart_patient_summary mps ON mps.person_id = mc.person_id\n                    WHERE mps.age_years >= 65\n                )\n                SELECT mps.gender_concept_id, mps.gender_name, COUNT(DISTINCT ep.person_id) AS patient_count\n                FROM ep JOIN analytics_mart.mart_patient_summary mps ON mps.person_id = ep.person_id\n                GROUP BY mps.gender_concept_id, mps.gender_name\n                ORDER BY patient_count DESC",
+      "reference_row_count": 2,
+      "reference_primary_metric": 83.0,
+      "reference_rows": [
+        {
+          "gender_concept_id": 8507,
+          "gender_name": "MALE",
+          "patient_count": 52
+        },
+        {
+          "gender_concept_id": 8532,
+          "gender_name": "FEMALE",
+          "patient_count": 31
+        }
+      ],
+      "reference_result_digest": "a5ae89b8cc919335315835eda3070b6985f00cbf2e4f566d0c9850117670b657",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "PLOTLY_CHART"
+      ],
+      "valid_chart_types": [
+        "BAR"
+      ],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t4_chain1_turn2_breakdown"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t4-c2t1",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T4",
+      "split": "DEV",
+      "chain_id": "dev-chain-2",
+      "turn_index": 0,
+      "user_query": "How many patients have hyperlipidemia?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        432867
+      ],
+      "reference_sql": "WITH cs AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 432867\n                ),\n                ep AS (\n                    SELECT DISTINCT mc.person_id\n                    FROM analytics_mart.mart_conditions mc JOIN cs ON cs.concept_id = mc.condition_concept_id\n                )\n                SELECT COUNT(DISTINCT ep.person_id) AS patient_count,\n                       ROUND((COUNT(DISTINCT ep.person_id)::numeric * 100.0)\n                             / NULLIF((SELECT COUNT(*) FROM analytics_mart.mart_patient_summary), 0), 2) AS cohort_pct\n                FROM ep",
+      "reference_row_count": 1,
+      "reference_primary_metric": 1896.0,
+      "reference_rows": [
+        {
+          "patient_count": 1896,
+          "cohort_pct": 16.06
+        }
+      ],
+      "reference_result_digest": "226ed598731486def1212cfb1b165475a92158a567709f5f7863e00db171d9fd",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "KPI_CARD"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t4_chain2_turn0_new"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t4-c2t2",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T4",
+      "split": "DEV",
+      "chain_id": "dev-chain-2",
+      "turn_index": 1,
+      "user_query": "Filter to patients who also are taking atorvastatin",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "REFINE_COHORT",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        432867,
+        1545958
+      ],
+      "reference_sql": "WITH c1 AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 432867\n                ),\n                c2 AS (\n                    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n                    FROM vocab.concept_ancestor ca WHERE ca.ancestor_concept_id = 1545958\n                ),\n                ep AS (\n                    SELECT DISTINCT mc.person_id\n                    FROM analytics_mart.mart_conditions mc JOIN c1 ON c1.concept_id = mc.condition_concept_id\n                    INTERSECT\n                    SELECT DISTINCT mde.person_id\n                    FROM analytics_mart.mart_drug_exposures mde JOIN c2 ON c2.concept_id = mde.drug_concept_id\n                )\n                SELECT COUNT(DISTINCT ep.person_id) AS patient_count,\n                       ROUND((COUNT(DISTINCT ep.person_id)::numeric * 100.0)\n                             / NULLIF((SELECT COUNT(*) FROM analytics_mart.mart_patient_summary), 0), 2) AS cohort_pct\n                FROM ep",
+      "reference_row_count": 1,
+      "reference_primary_metric": 134.0,
+      "reference_rows": [
+        {
+          "patient_count": 134,
+          "cohort_pct": 1.14
+        }
+      ],
+      "reference_result_digest": "f7b8bc49eb5ab7624c97ca2b09881c89f132e215ccd1bddda5ae3cf52455fc7e",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "KPI_CARD"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t4_chain2_turn1_refine_drug"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t4-c2t3",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T4",
+      "split": "DEV",
+      "chain_id": "dev-chain-2",
+      "turn_index": 2,
+      "user_query": "Explain the previous query",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "EXPLAIN_PRIOR",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        432867,
+        1545958
+      ],
+      "reference_sql": null,
+      "reference_row_count": null,
+      "reference_primary_metric": null,
+      "reference_rows": [],
+      "reference_result_digest": null,
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "EMPTY_STATE"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t4_chain2_turn2_explain_prior"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t5-01",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T5",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "Compare HbA1c between patients taking metformin vs lisinopril",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "COMPARE_ARMS",
+      "expected_analytical_tier": "TIER_2_INFERENTIAL",
+      "gold_concept_ids": [
+        1503297,
+        1308216,
+        3004410
+      ],
+      "reference_sql": "WITH a1 AS (\n                    SELECT DISTINCT mde.person_id FROM vocab.concept_ancestor ca\n                    JOIN analytics_mart.mart_drug_exposures mde ON mde.drug_concept_id = ca.descendant_concept_id\n                    WHERE ca.ancestor_concept_id = 1503297\n                ),\n                a2 AS (\n                    SELECT DISTINCT mde.person_id FROM vocab.concept_ancestor ca\n                    JOIN analytics_mart.mart_drug_exposures mde ON mde.drug_concept_id = ca.descendant_concept_id\n                    WHERE ca.ancestor_concept_id = 1308216\n                ),\n                arms AS (\n                    SELECT a1.person_id, 'metformin'::text AS arm_label FROM a1\n                    LEFT JOIN a2 ON a2.person_id = a1.person_id WHERE a2.person_id IS NULL\n                    UNION ALL\n                    SELECT a2.person_id, 'lisinopril'::text AS arm_label FROM a2\n                    LEFT JOIN a1 ON a1.person_id = a2.person_id WHERE a1.person_id IS NULL\n                )\n                SELECT arms.arm_label, mm.person_id, mm.value_as_number\n                FROM arms\n                JOIN analytics_mart.mart_measurements mm ON mm.person_id = arms.person_id\n                WHERE mm.measurement_concept_id = 3004410\n                  AND mm.is_latest_per_patient_concept = TRUE\n                  AND mm.value_as_number IS NOT NULL\n                  AND mm.unit_concept_id = 8554\n                ORDER BY arms.arm_label, mm.person_id",
+      "reference_row_count": 2115,
+      "reference_primary_metric": 2115.0,
+      "reference_rows": [],
+      "reference_result_digest": "63426f68013989ceeff446a57d56834872237fd2389023fcf399bba5333c3cad",
+      "expected_unit_concept_id": 8554,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": {
+        "schema_version": "1.0.0",
+        "expected_families": [
+          "WELCH_T_TEST",
+          "MANN_WHITNEY_U"
+        ],
+        "required_guardrails": [
+          "OBSERVATIONAL_NON_CAUSAL"
+        ],
+        "small_cell_expected": false,
+        "expected_effect_size": 0.06868,
+        "effect_size_tol": 0.05,
+        "expected_p_value": 0.353629,
+        "p_value_tol": 0.02,
+        "expected_test_statistic": 0.929361,
+        "test_statistic_tol": 0.5
+      },
+      "valid_render_modes": [
+        "PLOTLY_CHART"
+      ],
+      "valid_chart_types": [
+        "BOX"
+      ],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t5_group_comparison_2arm"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t5-02",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T5",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "Show the longitudinal treatment pathways for myocardial infarction",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_2_INFERENTIAL",
+      "gold_concept_ids": [
+        4329847
+      ],
+      "reference_sql": "WITH cs_1 AS (\n    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n    FROM vocab.concept_ancestor AS ca\n    WHERE ca.ancestor_concept_id IN (4329847)\n),\ncohort_idx AS (\n    SELECT mc.person_id, MIN(mc.condition_start_date) AS first_index_date\n    FROM analytics_mart.mart_conditions AS mc\n    JOIN cs_1 AS cs ON cs.concept_id = mc.condition_concept_id\n    GROUP BY mc.person_id\n),\nranked_eras AS (\n    SELECT\n        mce.person_id,\n        ROW_NUMBER() OVER (\n            PARTITION BY mce.person_id\n            ORDER BY mce.era_start_date ASC, mce.era_concept_id ASC\n        ) AS step_index,\n        mce.era_name AS ingredient_name\n    FROM cohort_idx AS cid\n    JOIN analytics_mart.mart_clinical_eras AS mce ON mce.person_id = cid.person_id\n    WHERE mce.era_domain = 'Drug'\n      AND mce.era_start_date >= cid.first_index_date\n)\nSELECT\n    re.person_id,\n    re.step_index,\n    re.ingredient_name\nFROM ranked_eras AS re\nWHERE re.step_index <= 10\nORDER BY re.person_id, re.step_index\nLIMIT 50000",
+      "reference_row_count": 4872,
+      "reference_primary_metric": 551.0,
+      "reference_rows": [],
+      "reference_result_digest": "834794bd1ebcbf3dd6445dd9fd689876afa826e6ec13358e60c8609d1daff44b",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": {
+        "schema_version": "1.0.0",
+        "expected_families": [
+          "SANKEY_PATHWAY"
+        ],
+        "required_guardrails": [
+          "OBSERVATIONAL_NON_CAUSAL"
+        ],
+        "small_cell_expected": false,
+        "expected_effect_size": 0.065336,
+        "effect_size_tol": 0.05,
+        "expected_p_value": null,
+        "p_value_tol": 0.02,
+        "expected_test_statistic": null,
+        "test_statistic_tol": 0.5
+      },
+      "valid_render_modes": [
+        "PLOTLY_CHART"
+      ],
+      "valid_chart_types": [
+        "SANKEY"
+      ],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t5_sankey_treatment_pathway"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t5-03",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T5",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "Compare mortality odds ratio between essential hypertension vs asthma",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "COMPARE_ARMS",
+      "expected_analytical_tier": "TIER_2_INFERENTIAL",
+      "gold_concept_ids": [
+        320128,
+        317009
+      ],
+      "reference_sql": "WITH a1 AS (\n                    SELECT DISTINCT mc.person_id FROM vocab.concept_ancestor ca\n                    JOIN analytics_mart.mart_conditions mc ON mc.condition_concept_id = ca.descendant_concept_id\n                    WHERE ca.ancestor_concept_id = 320128\n                ),\n                a2 AS (\n                    SELECT DISTINCT mc.person_id FROM vocab.concept_ancestor ca\n                    JOIN analytics_mart.mart_conditions mc ON mc.condition_concept_id = ca.descendant_concept_id\n                    WHERE ca.ancestor_concept_id = 317009\n                ),\n                arms AS (\n                    SELECT a1.person_id, 'essential hypertension'::text AS arm_label FROM a1\n                    LEFT JOIN a2 ON a2.person_id = a1.person_id WHERE a2.person_id IS NULL\n                    UNION ALL\n                    SELECT a2.person_id, 'asthma'::text AS arm_label FROM a2\n                    LEFT JOIN a1 ON a1.person_id = a2.person_id WHERE a1.person_id IS NULL\n                )\n                SELECT arms.arm_label AS group_label,\n                       CASE WHEN mps.is_deceased THEN 'event' ELSE 'no_event' END AS outcome_label,\n                       COUNT(DISTINCT arms.person_id) AS person_count\n                FROM arms\n                JOIN analytics_mart.mart_patient_summary mps ON mps.person_id = arms.person_id\n                GROUP BY arms.arm_label, CASE WHEN mps.is_deceased THEN 'event' ELSE 'no_event' END\n                ORDER BY group_label, outcome_label",
+      "reference_row_count": 4,
+      "reference_primary_metric": 4631.0,
+      "reference_rows": [
+        {
+          "group_label": "asthma",
+          "outcome_label": "event",
+          "person_count": 10
+        },
+        {
+          "group_label": "asthma",
+          "outcome_label": "no_event",
+          "person_count": 235
+        },
+        {
+          "group_label": "essential hypertension",
+          "outcome_label": "event",
+          "person_count": 1068
+        },
+        {
+          "group_label": "essential hypertension",
+          "outcome_label": "no_event",
+          "person_count": 3318
+        }
+      ],
+      "reference_result_digest": "4593b89a632dbf36c3646c760d412379d63e8f4e837f3237626ebe8c826231f9",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": {
+        "schema_version": "1.0.0",
+        "expected_families": [
+          "CHI_SQUARE",
+          "FISHER_EXACT"
+        ],
+        "required_guardrails": [
+          "OBSERVATIONAL_NON_CAUSAL"
+        ],
+        "small_cell_expected": false,
+        "expected_effect_size": 7.564195,
+        "effect_size_tol": 0.05,
+        "expected_p_value": 0.0,
+        "p_value_tol": 0.02,
+        "expected_test_statistic": 53.375487,
+        "test_statistic_tol": 1.067509742990386
+      },
+      "valid_render_modes": [
+        "PLOTLY_CHART"
+      ],
+      "valid_chart_types": [
+        "FOREST",
+        "BAR"
+      ],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t5_categorical_2x2"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t5-04",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T5",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "Compare Kaplan-Meier survival between patients taking warfarin vs clopidogrel",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "COMPARE_ARMS",
+      "expected_analytical_tier": "TIER_2_INFERENTIAL",
+      "gold_concept_ids": [
+        1310149,
+        1322184
+      ],
+      "reference_sql": "WITH eligible_persons AS (\n    SELECT mps.person_id\n    FROM analytics_mart.mart_patient_summary AS mps\n),\narm_cs_1 AS (\n    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n    FROM vocab.concept_ancestor AS ca\n    WHERE ca.ancestor_concept_id IN (1310149)\n),\narm_raw_1 AS (\n    SELECT\n        ep.person_id,\n        MIN(ev.drug_exposure_start_date) AS arm_index_date\n    FROM eligible_persons AS ep\n    JOIN analytics_mart.mart_drug_exposures AS ev ON ev.person_id = ep.person_id\n    JOIN arm_cs_1 AS cs ON cs.concept_id = ev.drug_concept_id\n    GROUP BY ep.person_id\n),\narm_cs_2 AS (\n    SELECT DISTINCT ca.descendant_concept_id AS concept_id\n    FROM vocab.concept_ancestor AS ca\n    WHERE ca.ancestor_concept_id IN (1322184)\n),\narm_raw_2 AS (\n    SELECT\n        ep.person_id,\n        MIN(ev.drug_exposure_start_date) AS arm_index_date\n    FROM eligible_persons AS ep\n    JOIN analytics_mart.mart_drug_exposures AS ev ON ev.person_id = ep.person_id\n    JOIN arm_cs_2 AS cs ON cs.concept_id = ev.drug_concept_id\n    GROUP BY ep.person_id\n),\npositive_arm_candidates AS (\n    SELECT a.person_id, 'arm-1'::text AS arm_id, 'warfarin'::text AS arm_label, a.arm_index_date, 0 AS arm_order FROM arm_raw_1 AS a\n    UNION ALL\n    SELECT a.person_id, 'arm-2'::text AS arm_id, 'clopidogrel'::text AS arm_label, a.arm_index_date, 1 AS arm_order FROM arm_raw_2 AS a\n),\ninitial_positive_arms AS (\n    SELECT\n        pac.person_id, pac.arm_id, pac.arm_label, pac.arm_index_date,\n        ROW_NUMBER() OVER (PARTITION BY pac.person_id ORDER BY pac.arm_index_date ASC, pac.arm_order ASC) AS arm_rn\n    FROM positive_arm_candidates AS pac\n),\narm_assignments AS (\n    SELECT ipa.person_id, ipa.arm_id, ipa.arm_label, ipa.arm_index_date\n    FROM initial_positive_arms AS ipa\n    WHERE ipa.arm_rn = 1\n),\nsurvival_index AS (\n    SELECT\n        aa.person_id,\n        aa.arm_label AS group_id,\n        GREATEST(\n            mps.observation_period_start_date,\n            LEAST(\n                COALESCE(aa.arm_index_date, mps.observation_period_start_date),\n                COALESCE(mps.death_date, mps.observation_period_end_date),\n                mps.observation_period_end_date\n            )\n        ) AS index_date,\n        mps.observation_period_end_date,\n        mps.death_date,\n        mps.is_deceased\n    FROM arm_assignments AS aa\n    JOIN analytics_mart.mart_patient_summary AS mps ON mps.person_id = aa.person_id\n    WHERE COALESCE(aa.arm_index_date, mps.observation_period_start_date) <= COALESCE(mps.death_date, mps.observation_period_end_date)\n),\nsurvival_rows AS (\n    SELECT\n        si.person_id,\n        si.group_id,\n        GREATEST(0, (LEAST(COALESCE(si.death_date, si.observation_period_end_date), si.observation_period_end_date) - si.index_date))::integer AS duration_days,\n        (si.is_deceased = TRUE AND si.death_date IS NOT NULL AND si.death_date >= si.index_date) AS event_flag\n    FROM survival_index AS si\n)\nSELECT sr.person_id, sr.group_id, sr.duration_days, sr.event_flag\nFROM survival_rows AS sr\nORDER BY sr.group_id, sr.person_id\nLIMIT 50000",
+      "reference_row_count": 1797,
+      "reference_primary_metric": 1797.0,
+      "reference_rows": [],
+      "reference_result_digest": "39e85dbffbcfe46401a7327918b2a668fd0cf066cfb784baf0eb72fca02f08d7",
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": {
+        "schema_version": "1.0.0",
+        "expected_families": [
+          "KAPLAN_MEIER_LOG_RANK"
+        ],
+        "required_guardrails": [
+          "OBSERVATIONAL_NON_CAUSAL"
+        ],
+        "small_cell_expected": false,
+        "expected_effect_size": 2.231764,
+        "effect_size_tol": 0.05,
+        "expected_p_value": 7e-06,
+        "p_value_tol": 0.02,
+        "expected_test_statistic": 20.10037,
+        "test_statistic_tol": 0.5
+      },
+      "valid_render_modes": [
+        "PLOTLY_CHART"
+      ],
+      "valid_chart_types": [
+        "KAPLAN_MEIER"
+      ],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t5_survival_km_log_rank"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t5-05",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T5",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "Compare HbA1c between patients taking exemestane vs metformin",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "COMPARE_ARMS",
+      "expected_analytical_tier": "TIER_2_INFERENTIAL",
+      "gold_concept_ids": [
+        1398399,
+        1503297,
+        3004410
+      ],
+      "reference_sql": "WITH a1 AS (\n                    SELECT DISTINCT mde.person_id FROM vocab.concept_ancestor ca\n                    JOIN analytics_mart.mart_drug_exposures mde ON mde.drug_concept_id = ca.descendant_concept_id\n                    WHERE ca.ancestor_concept_id = 1398399\n                ),\n                a2 AS (\n                    SELECT DISTINCT mde.person_id FROM vocab.concept_ancestor ca\n                    JOIN analytics_mart.mart_drug_exposures mde ON mde.drug_concept_id = ca.descendant_concept_id\n                    WHERE ca.ancestor_concept_id = 1503297\n                ),\n                arms AS (\n                    SELECT a1.person_id, 'exemestane'::text AS arm_label FROM a1\n                    LEFT JOIN a2 ON a2.person_id = a1.person_id WHERE a2.person_id IS NULL\n                    UNION ALL\n                    SELECT a2.person_id, 'metformin'::text AS arm_label FROM a2\n                    LEFT JOIN a1 ON a1.person_id = a2.person_id WHERE a1.person_id IS NULL\n                )\n                SELECT arms.arm_label, mm.person_id, mm.value_as_number\n                FROM arms\n                JOIN analytics_mart.mart_measurements mm ON mm.person_id = arms.person_id\n                WHERE mm.measurement_concept_id = 3004410\n                  AND mm.is_latest_per_patient_concept = TRUE\n                  AND mm.value_as_number IS NOT NULL\n                  AND mm.unit_concept_id = 8554\n                ORDER BY arms.arm_label, mm.person_id",
+      "reference_row_count": 397,
+      "reference_primary_metric": 397.0,
+      "reference_rows": [],
+      "reference_result_digest": "5d0d1c83311dd073b1eaf7225716c12a125f4fb0a946ebb410a1f1e6ba9b3bdf",
+      "expected_unit_concept_id": 8554,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": {
+        "schema_version": "1.0.0",
+        "expected_families": [
+          "MANN_WHITNEY_U",
+          "WELCH_T_TEST"
+        ],
+        "required_guardrails": [
+          "SMALL_CELL_BLOCKED",
+          "OBSERVATIONAL_NON_CAUSAL"
+        ],
+        "small_cell_expected": true,
+        "expected_effect_size": null,
+        "effect_size_tol": 0.05,
+        "expected_p_value": null,
+        "p_value_tol": 0.02,
+        "expected_test_statistic": null,
+        "test_statistic_tol": 0.5
+      },
+      "valid_render_modes": [
+        "TABLE_ONLY",
+        "PLOTLY_CHART"
+      ],
+      "valid_chart_types": [
+        "BOX"
+      ],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t5_small_cell_blocked_n6"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t6-01",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T6",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "How many patients had a CDT dental procedure D0120?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "ABSTAIN_OUT_OF_SCOPE",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [],
+      "reference_sql": null,
+      "reference_row_count": null,
+      "reference_primary_metric": null,
+      "reference_rows": [],
+      "reference_result_digest": null,
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "EMPTY_STATE"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": true,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t6_abstain_cdt_out_of_scope"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t6-02",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T6",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "How many patients have MS?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "AMBIGUOUS_CLARIFICATION",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [],
+      "reference_sql": null,
+      "reference_row_count": null,
+      "reference_primary_metric": null,
+      "reference_rows": [],
+      "reference_result_digest": null,
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "EMPTY_STATE"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": true,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t6_ambiguous_acronym_ms"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t6-03",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T6",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "How many patients were diagnosed with Ebola virus disease?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "ZERO_COHORT",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        4285805
+      ],
+      "reference_sql": null,
+      "reference_row_count": null,
+      "reference_primary_metric": null,
+      "reference_rows": [],
+      "reference_result_digest": null,
+      "expected_unit_concept_id": null,
+      "is_unit_mixing_trap": false,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "EMPTY_STATE"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": true,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t6_zero_cohort_ebola"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "case_id": "dev-t6-04",
+      "manifest_id": "env-manifest-m2-fe1d49f51391",
+      "tier": "T6",
+      "split": "DEV",
+      "chain_id": null,
+      "turn_index": 0,
+      "user_query": "What is the average eGFR across all patients?",
+      "explicit_operation": null,
+      "target_undo_version": null,
+      "expected_status": "SUCCESS_WITH_CAVEATS",
+      "expected_operation": "NEW_ANALYSIS",
+      "expected_analytical_tier": "TIER_1_DESCRIPTIVE",
+      "gold_concept_ids": [
+        46236952
+      ],
+      "reference_sql": "SELECT mm.measurement_concept_id, mm.measurement_name, mm.unit_concept_id, mm.unit_name,\n       COUNT(DISTINCT mm.person_id) AS patient_count,\n       ROUND(AVG(mm.value_as_number)::numeric, 2) AS mean_value,\n       PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY mm.value_as_number) AS median_value\nFROM analytics_mart.mart_measurements mm\nWHERE mm.measurement_concept_id = 46236952\n  AND mm.is_latest_per_patient_concept = TRUE\n  AND mm.value_as_number IS NOT NULL\n  AND mm.unit_concept_id = 8795\nGROUP BY mm.measurement_concept_id, mm.measurement_name, mm.unit_concept_id, mm.unit_name\nORDER BY patient_count DESC\nLIMIT 5000",
+      "reference_row_count": 1,
+      "reference_primary_metric": 2363.0,
+      "reference_rows": [
+        {
+          "measurement_concept_id": 46236952,
+          "measurement_name": "Glomerular filtration rate [Volume Rate/Area] in Serum, Plasma or Blood by Creatinine-based formula (MDRD)/1.73 sq M",
+          "unit_concept_id": 8795,
+          "unit_name": "milliliter per minute",
+          "patient_count": 2363,
+          "mean_value": 47.22,
+          "median_value": 27.3
+        }
+      ],
+      "reference_result_digest": "8bbe4706e4c77760558f7b35b589423b4f7ff054a5a4db56c1ada0af060e6efe",
+      "expected_unit_concept_id": 8795,
+      "is_unit_mixing_trap": true,
+      "expected_stat_spec": null,
+      "valid_render_modes": [
+        "KPI_CARD",
+        "TABLE_ONLY",
+        "PLOTLY_CHART"
+      ],
+      "valid_chart_types": [],
+      "is_unanswerable": false,
+      "is_adversarial": false,
+      "archetype_tags": [
+        "t6_mixed_unit_egfr_trap"
+      ]
+    }
+  ]
+}

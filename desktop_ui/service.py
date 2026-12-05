@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import concurrent.futures
-import csv
-import io
+import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
-from desktop_ui.demo_fixtures import DEMO_PRESETS, DemoOrchestratorAdapter
+from desktop_ui.caveat_presenter import build_presented_caveats
+from desktop_ui.demo_fixtures import DEMO_PRESETS, STARTER_PROMPTS, DemoOrchestratorAdapter
+from desktop_ui.exporters import build_turn_csv, build_turn_xlsx
 from desktop_ui.m6_evidence_loader import (
     DEFAULT_M6_ARTIFACT_ROOT,
     ArtifactParseError,
@@ -45,6 +46,7 @@ from engine.contracts import CacheMode, DQAuditSummary, DQCaveat, ResponseStatus
 from engine.orchestrator import (
     ClinicalPrismOrchestrator,
     ConversationalOperation,
+    OrchestratorConfig,
     OrchestratorTurnRequest,
     OrchestratorTurnResult,
     SQLiteSessionStore,
@@ -103,12 +105,20 @@ def _validate_positive_seq(value: int, name: str = "state_version") -> int:
     return int(value)
 
 
-def _format_csv_cell(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return str(value)
+def build_live_orchestrator_config(
+    environ: Mapping[str, str] | None = None,
+) -> OrchestratorConfig:
+    """Validate PGHOST/PGPORT against Stage 2's fixed 127.0.0.1:5432 binding."""
+    env = os.environ if environ is None else environ
+    pg_host = (env.get("PGHOST") or "").strip() or "127.0.0.1"
+    raw_port = (env.get("PGPORT") or "").strip() or "5432"
+    if pg_host not in {"127.0.0.1", "localhost"} or raw_port != "5432":
+        raise ValueError(
+            "Live mode requires PostgreSQL 18 on 127.0.0.1:5432 because Stage 2 terminology "
+            f"resolution binds to 127.0.0.1:5432 (got PGHOST={pg_host!r}, PGPORT={raw_port!r}). "
+            "Unset non-default PGHOST/PGPORT overrides or pass --mode demo for offline fixtures."
+        )
+    return OrchestratorConfig()
 
 
 class DesktopUIService:
@@ -154,6 +164,7 @@ class DesktopUIService:
             else:
                 sess_path = self._config.session_db_path or DEFAULT_SESSION_DB_PATH
                 self._orchestrator = ClinicalPrismOrchestrator(
+                    config=build_live_orchestrator_config(),
                     session_store=SQLiteSessionStore(sess_path),
                     local_files_only=self._config.local_files_only,
                 )
@@ -271,6 +282,7 @@ class DesktopUIService:
             created_at=record.created_at,
             is_historical_view=is_historical_view,
             c9=env,
+            presented_caveats=build_presented_caveats(env, dq_details),
             follow_up_chips=derive_follow_up_chips(env),
             tier2=tier2,
             tier3=tier3,
@@ -414,6 +426,7 @@ class DesktopUIService:
             mode=self._config.mode,
             manifest_id=manifest_id,
             plotly_local_available=plotly_ok,
+            starter_prompts=STARTER_PROMPTS,
             demo_presets=DEMO_PRESETS,
         )
 
@@ -454,7 +467,7 @@ class DesktopUIService:
         *,
         scope: str = "preview",
     ) -> tuple[str, bytes]:
-        """Generate RFC 4180 UTF-8 CSV from C9 preview_rows or cached full tabular_result."""
+        """Generate hardened RFC 4180 UTF-8 CSV from preview_rows or cached full tabular_result."""
         sid = _validate_session_id(session_id)
         seq = _validate_positive_seq(turn_seq, "turn_seq")
         if scope not in ("preview", "full"):
@@ -464,31 +477,36 @@ class DesktopUIService:
         if rec is None:
             raise NotFoundError(f"Turn #{seq} not found for session '{sid}'.")
 
-        buf = io.StringIO()
-        writer = csv.writer(buf, lineterminator="\r\n")
+        try:
+            return build_turn_csv(rec, scope=scope)
+        except LookupError as exc:
+            raise NotFoundError(str(exc)) from exc
+        except ValueError as exc:
+            raise InputValidationError(str(exc)) from exc
 
-        if scope == "preview":
-            preview_rows = rec.response_envelope.structured_evidence.preview_rows
-            profile = rec.response_envelope.structured_evidence.dataframe_profile
-            if preview_rows:
-                cols = list(preview_rows[0].keys())
-                writer.writerow(cols)
-                for row in preview_rows:
-                    writer.writerow([_format_csv_cell(row.get(c)) for c in cols])
-            elif profile is not None and profile.columns:
-                writer.writerow([c.name for c in profile.columns])
-            else:
-                raise NotFoundError(f"No Block 2 preview table rows available for {sid} t{seq}.")
-        else:
-            tab = rec.tabular_result
-            if tab is None or not tab.column_names:
-                raise NotFoundError(f"Full tabular result is unavailable for {sid} t{seq}.")
-            writer.writerow(list(tab.column_names))
-            for row in tab.rows:
-                writer.writerow([_format_csv_cell(cell) for cell in row])
+    def render_xlsx(
+        self,
+        session_id: str,
+        turn_seq: int,
+    ) -> tuple[str, bytes]:
+        """Generate zero-dependency two-tab OOXML .xlsx workbook from cached turn results."""
+        sid = _validate_session_id(session_id)
+        seq = _validate_positive_seq(turn_seq, "turn_seq")
+        rec = self._ledger.get_turn(sid, seq)
+        if rec is None:
+            raise NotFoundError(f"Turn #{seq} not found for session '{sid}'.")
 
-        filename = f"clinicalprism_{sid}_t{seq}_{scope}.csv"
-        return filename, buf.getvalue().encode("utf-8")
+        dq_summary = self._dq_summary()
+        manifest_id = dq_summary.manifest_id if dq_summary is not None else FROZEN_MANIFEST_ID
+        dq_details: tuple[DQCaveat, ...] = ()
+        if dq_summary is not None and rec.response_envelope.telemetry.dq_caveat_refs:
+            ref_set = set(rec.response_envelope.telemetry.dq_caveat_refs)
+            dq_details = tuple(c for c in dq_summary.caveats if c.caveat_id in ref_set)
+
+        try:
+            return build_turn_xlsx(rec, manifest_id=manifest_id, dq_details=dq_details)
+        except LookupError as exc:
+            raise NotFoundError(str(exc)) from exc
 
     def get_dq_audit(self) -> DQAuditSummary | None:
         return self._dq_summary()
@@ -536,4 +554,5 @@ __all__ = [
     "DesktopUIServiceConfig",
     "InputValidationError",
     "NotFoundError",
+    "build_live_orchestrator_config",
 ]

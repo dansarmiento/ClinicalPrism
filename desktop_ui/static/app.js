@@ -1,10 +1,35 @@
-/* ClinicalPrism Progressive-Disclosure SPA — Strictly Escaped DOM Construction */
+/* ClinicalPrism Executive Progressive-Disclosure SPA — Strictly Escaped DOM Construction */
 (function () {
   "use strict";
 
   const PLOTLY_CDN_URL = "https://cdn.plot.ly/plotly-2.35.2.min.js";
   const PLOTLY_CDN_SRI =
     "sha384-cCVCZkAjYNxaYKbM8lsArLznDF/SvMFr1jcZrvOpSTCa0W40ZAdLzHCEulnUa5i7";
+  const THEME_STORAGE_KEY = "clinicalprism.theme";
+
+  const CLINICAL_ACRONYMS = {
+    hba1c: "HbA1c",
+    bmi: "BMI",
+    bp: "BP",
+    sbp: "SBP",
+    dbp: "DBP",
+    ckd: "CKD",
+    aki: "AKI",
+    t2d: "T2D",
+    t2dm: "T2DM",
+    htn: "HTN",
+    iqr: "IQR",
+    sd: "SD",
+    ci: "CI",
+    fdr: "FDR",
+    omop: "OMOP",
+    ucum: "UCUM",
+    snomed: "SNOMED",
+    loinc: "LOINC",
+    rxnorm: "RxNorm",
+    id: "ID",
+    n: "N",
+  };
 
   const state = {
     sessionId: "session-" + Math.random().toString(36).slice(2, 10),
@@ -15,7 +40,12 @@
     sortAsc: true,
     plotlyLoadState: "pending",
     plotlyPromise: null,
+    plotlyThemes: null,
+    activePlotlyHost: null,
+    visualRenderToken: 0,
     dqSummary: null,
+    demoPresets: [],
+    starterPrompts: [],
     m6Runs: [],
     selectedM6RunId: null,
     selectedM6RunPayload: null,
@@ -63,6 +93,78 @@
 
   function clearNode(node) {
     node.replaceChildren();
+  }
+
+  function readSavedTheme() {
+    try {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "dark" || saved === "light") return saved;
+    } catch (_err) {
+      /* Ignore storage restrictions */
+    }
+    return "light";
+  }
+
+  function applyTheme(theme) {
+    const resolved = theme === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", resolved);
+    const btn = document.getElementById("theme-toggle-btn");
+    if (btn) {
+      btn.textContent = resolved === "light" ? "Dark Mode" : "Light Mode";
+    }
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, resolved);
+    } catch (_err) {
+      /* Ignore storage restrictions */
+    }
+  }
+
+  function humanizeClinicalLabel(rawKey) {
+    const raw = String(rawKey || "").trim();
+    if (!raw) return "";
+    const parts = raw.split(/[_\s]+/).filter(Boolean);
+    if (!parts.length) return raw;
+    let suffixUnit = "";
+    const filtered = [];
+    for (let i = 0; i < parts.length; i++) {
+      const lower = parts[i].toLowerCase();
+      if (lower === "pct" && i === parts.length - 1 && parts.length > 1) {
+        suffixUnit = " (%)";
+        continue;
+      }
+      if (lower === "pct") {
+        filtered.push("Percent");
+      } else if (CLINICAL_ACRONYMS[lower]) {
+        filtered.push(CLINICAL_ACRONYMS[lower]);
+      } else {
+        filtered.push(lower.charAt(0).toUpperCase() + lower.slice(1));
+      }
+    }
+    return filtered.join(" ") + suffixUnit;
+  }
+
+  function formatQuerySnippet(text, maxLen) {
+    const cleaned = String(text || "").replace(/\s+/g, " ").trim();
+    if (!cleaned) return "Untitled analysis";
+    if (cleaned.length <= maxLen) return cleaned;
+    return cleaned.slice(0, maxLen - 1).trimEnd() + "…";
+  }
+
+  function humanizeStatusLabel(status) {
+    if (status === "ABSTAIN_OUT_OF_SCOPE") return "Out of Scope";
+    if (status === "ZERO_COHORT") return "No Matching Patients";
+    if (status === "AMBIGUOUS_CLARIFICATION") return "Clarification Needed";
+    if (status === "EXECUTION_FAILED") return "Analysis Unavailable";
+    if (status === "SUCCESS_WITH_CAVEATS") return "Completed with Notes";
+    if (status === "SUCCESS") return "Completed";
+    return String(status || "");
+  }
+
+  function statusBadgeClass(status) {
+    if (status === "SUCCESS") return "status-pill status-pill--ok";
+    if (status === "SUCCESS_WITH_CAVEATS") return "status-pill status-pill--warn";
+    if (status === "EXECUTION_FAILED") return "status-pill status-pill--danger";
+    return "status-pill status-pill--info";
   }
 
   function appendInlineFormatted(parent, text) {
@@ -153,7 +255,8 @@
 
   async function ensurePlotlyLoaded() {
     if (window.Plotly) {
-      state.plotlyLoadState = "ready";
+      if (state.plotlyLoadState === "pending") state.plotlyLoadState = "local";
+      updatePlotlyBadge();
       return true;
     }
     if (!state.plotlyPromise) {
@@ -189,17 +292,17 @@
     const badge = document.getElementById("plotly-status-badge");
     if (!badge) return;
     if (state.plotlyLoadState === "local") {
-      badge.textContent = "Plotly.js: Local";
-      badge.className = "badge badge-ok";
+      badge.textContent = "Local";
+      badge.className = "status-pill status-pill--ok";
     } else if (state.plotlyLoadState === "cdn") {
-      badge.textContent = "Plotly.js: CDN";
-      badge.className = "badge badge-info";
+      badge.textContent = "CDN";
+      badge.className = "status-pill status-pill--info";
     } else if (state.plotlyLoadState === "offline") {
-      badge.textContent = "Plotly.js: Offline Fallback";
-      badge.className = "badge badge-warn";
+      badge.textContent = "Offline Fallback";
+      badge.className = "status-pill status-pill--warn";
     } else {
-      badge.textContent = "Plotly.js: Lazy";
-      badge.className = "badge badge-subtle";
+      badge.textContent = "Lazy";
+      badge.className = "status-pill status-pill--neutral";
     }
   }
 
@@ -229,112 +332,225 @@
     box.classList.remove("hidden");
   }
 
-  function statusBadgeClass(status) {
-    if (status === "SUCCESS") return "badge badge-ok";
-    if (status === "SUCCESS_WITH_CAVEATS") return "badge badge-warn";
-    if (status === "EXECUTION_FAILED") return "badge badge-danger";
-    return "badge badge-info";
+  function setDevPopoverOpen(isOpen) {
+    const popover = document.getElementById("dev-menu-popover");
+    const btn = document.getElementById("dev-menu-btn");
+    if (!popover || !btn) return;
+    popover.classList.toggle("hidden", !isOpen);
+    btn.setAttribute("aria-expanded", String(isOpen));
+  }
+
+  function openTier2Drawer(sectionId) {
+    const drawer = document.getElementById("tier2-drawer");
+    const btn = document.getElementById("toggle-tier2-btn");
+    if (!drawer || !btn) return;
+    drawer.classList.remove("hidden");
+    btn.setAttribute("aria-expanded", "true");
+    if (sectionId) {
+      const target = document.getElementById(sectionId);
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+  }
+
+  function openTier3Tab(tabName) {
+    const panel = document.getElementById("tier3-inspector");
+    const toggleBtn = document.getElementById("toggle-tier3-btn");
+    if (!panel) return;
+    panel.classList.remove("hidden");
+    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", "true");
+    state.activeTab = tabName || "sql";
+    for (const b of document.querySelectorAll(".tab-btn")) {
+      b.classList.toggle("active", b.dataset.tab === state.activeTab);
+    }
+    setDevPopoverOpen(false);
+    renderTier3Tab();
+    if (typeof panel.scrollIntoView === "function") {
+      panel.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  function renderStarterPrompts(prompts) {
+    const grid = document.getElementById("starter-prompts-grid");
+    if (!grid) return;
+    clearNode(grid);
+    for (const item of prompts || []) {
+      grid.appendChild(
+        el(
+          "button",
+          {
+            type: "button",
+            className: "starter-card",
+            onClick: () => runQuery(item.query),
+          },
+          el("h3", { className: "starter-card__title" }, item.title),
+          el("p", { className: "starter-card__desc" }, item.description),
+          el("span", { className: "starter-card__cta" }, "Run analysis →")
+        )
+      );
+    }
   }
 
   function renderScopeBar(payload) {
-    const verBadge = document.getElementById("scope-version-badge");
+    const bar = document.getElementById("cohort-scope-bar");
     const body = document.getElementById("scope-body");
     clearNode(body);
     const c5 = payload.c9.telemetry.cohort_state;
     if (!c5) {
-      verBadge.textContent = "No active C5 state";
-      body.appendChild(
-        el("span", { className: "muted-text" }, "Short-circuit response did not mutate cohort state.")
-      );
+      bar.classList.add("hidden");
       return;
     }
-    const branchLabel =
-      payload.parent_c5_version && payload.parent_c5_version !== c5.state_version - 1
-        ? " (branched from v" + payload.parent_c5_version + ")"
-        : payload.parent_c5_version
-          ? " (from v" + payload.parent_c5_version + ")"
-          : "";
-    verBadge.textContent =
-      "Turn #" +
-      payload.turn_seq +
-      " · v" +
-      c5.state_version +
-      branchLabel +
-      " · idx " +
-      payload.turn_index;
 
-    body.appendChild(el("span", { className: "badge badge-accent" }, c5.turn_diff_summary));
+    const chips = [];
+    for (const inc of c5.inclusion_criteria || []) {
+      chips.push({ label: "Included: " + inc.label, cls: "cohort-chip" });
+    }
+    for (const exc of c5.exclusion_criteria || []) {
+      chips.push({ label: "Excluded: " + exc.label, cls: "cohort-chip cohort-chip--exclusion" });
+    }
+    for (const arm of c5.comparison_arms || []) {
+      chips.push({ label: "Arm: " + arm.label, cls: "cohort-chip" });
+    }
+    const demo = c5.base_population && c5.base_population.demographics;
+    if (demo && (demo.min_age !== null || demo.max_age !== null)) {
+      const ageText =
+        demo.min_age !== null && demo.max_age !== null
+          ? "Ages " + demo.min_age + "–" + demo.max_age
+          : demo.min_age !== null
+            ? "Age " + demo.min_age + "+"
+            : "Age ≤ " + demo.max_age;
+      chips.push({ label: ageText, cls: "cohort-chip" });
+    }
     if (c5.active_granularity && c5.active_granularity !== "NONE") {
-      body.appendChild(el("span", { className: "badge" }, "Granularity: " + c5.active_granularity));
+      chips.push({
+        label: humanizeClinicalLabel(c5.active_granularity) + " Trend",
+        cls: "cohort-chip",
+      });
     }
-    if (c5.active_unit_concept_id) {
-      body.appendChild(
-        el("span", { className: "badge" }, "Unit ID: " + c5.active_unit_concept_id)
-      );
+    if (!chips.length) {
+      for (const cs of payload.c9.telemetry.concept_sets || []) {
+        chips.push({ label: cs.entity_span, cls: "cohort-chip" });
+      }
     }
-    const demo = c5.base_population.demographics;
-    if (demo.min_age !== null || demo.max_age !== null) {
-      body.appendChild(
-        el(
-          "span",
-          { className: "badge" },
-          "Age: " + (demo.min_age ?? "*") + "–" + (demo.max_age ?? "*")
-        )
-      );
+    if (!chips.length) {
+      chips.push({ label: "Active Patient Cohort", cls: "cohort-chip" });
     }
-    for (const cs of payload.c9.telemetry.concept_sets) {
+
+    bar.classList.remove("hidden");
+    for (const chip of chips) {
       body.appendChild(
         el(
-          "span",
-          { className: "badge badge-subtle" },
-          cs.entity_span + " (" + cs.confidence_band + ")"
+          "button",
+          {
+            type: "button",
+            className: chip.cls,
+            title: "Inspect cohort provenance and history",
+            onClick: () => openTier2Drawer("tier2-timeline"),
+          },
+          chip.label
         )
       );
     }
   }
 
-  function renderNonSuppressibleCaveats(c9) {
+  function renderNonSuppressibleCaveats(payload) {
     const strip = document.getElementById("caveat-strip");
     clearNode(strip);
 
-    const guardrails = [];
-    for (const stat of c9.structured_evidence.statistical_results || []) {
-      for (const g of stat.guardrails || []) {
-        if (!guardrails.includes(g)) guardrails.push(g);
+    const items = Array.isArray(payload.presented_caveats) ? payload.presented_caveats : [];
+    const fallbackItems = [];
+    if (!items.length && payload.c9) {
+      for (const stat of payload.c9.structured_evidence.statistical_results || []) {
+        for (const g of stat.guardrails || []) {
+          fallbackItems.push({
+            kind: "guardrail",
+            severity: g === "SMALL_CELL_BLOCKED" ? "critical" : "warning",
+            title: humanizeClinicalLabel(g),
+            plain_english: g,
+            inspect_target: "tier2_stats",
+          });
+        }
+      }
+      for (const msg of payload.c9.narrative.caveat_banners || []) {
+        const isCritical =
+          msg.toLowerCase().includes("small-cell") || msg.includes("SMALL_CELL_BLOCKED");
+        fallbackItems.push({
+          kind: isCritical ? "guardrail" : "clinical_notice",
+          severity: isCritical ? "critical" : "warning",
+          title: isCritical ? "Small-Cell Privacy Hold" : "Analytical Notice",
+          plain_english: msg,
+          inspect_target: "tier3_dq",
+        });
       }
     }
-    const banners = c9.narrative.caveat_banners || [];
 
-    if (!guardrails.length && !banners.length) {
+    const active = items.length ? items : fallbackItems;
+    if (!active.length) {
       strip.classList.add("hidden");
       return;
     }
 
     strip.classList.remove("hidden");
-    if (guardrails.length) {
-      const pillRow = el("div", { className: "caveat-pill-row" });
-      for (const g of guardrails) {
-        const cls =
-          g === "SMALL_CELL_BLOCKED" ? "badge badge-danger" : "badge badge-warn";
-        pillRow.appendChild(el("span", { className: cls }, "GUARDRAIL: " + g));
-      }
-      strip.appendChild(pillRow);
-    }
+    for (const item of active) {
+      const sevClass =
+        item.severity === "critical"
+          ? "caveat-banner caveat-banner--critical"
+          : item.severity === "info"
+            ? "caveat-banner caveat-banner--info"
+            : "caveat-banner caveat-banner--warning";
 
-    for (const msg of banners) {
-      const isSmallCell =
-        msg.toLowerCase().includes("small-cell") || msg.includes("SMALL_CELL_BLOCKED");
-      strip.appendChild(
-        el(
-          "div",
+      const textSpan = el(
+        "div",
+        { className: "caveat-banner__text" },
+        el("span", { className: "caveat-banner__title" }, item.title + ":"),
+        item.plain_english
+      );
+
+      let inspectLink = null;
+      if (item.inspect_target === "tier3_dq") {
+        inspectLink = el(
+          "a",
           {
-            className: isSmallCell
-              ? "caveat-banner caveat-banner-critical"
-              : "caveat-banner",
-            role: "status",
+            href: "#tier3-dq",
+            className: "caveat-inspect-link",
+            onClick: (ev) => {
+              ev.preventDefault();
+              openTier3Tab("dq");
+            },
           },
-          msg
-        )
+          "Inspect data quality details →"
+        );
+      } else if (item.inspect_target === "tier2_stats") {
+        inspectLink = el(
+          "a",
+          {
+            href: "#tier2-stats",
+            className: "caveat-inspect-link",
+            onClick: (ev) => {
+              ev.preventDefault();
+              openTier2Drawer("tier2-stats");
+            },
+          },
+          "View statistical diagnostics →"
+        );
+      } else if (item.inspect_target === "tier2_logic") {
+        inspectLink = el(
+          "a",
+          {
+            href: "#tier2-logic",
+            className: "caveat-inspect-link",
+            onClick: (ev) => {
+              ev.preventDefault();
+              openTier2Drawer("tier2-logic");
+            },
+          },
+          "Inspect clinical logic →"
+        );
+      }
+
+      strip.appendChild(
+        el("div", { className: sevClass, role: "status" }, textSpan, inspectLink)
       );
     }
   }
@@ -342,19 +558,19 @@
   function renderNarrativeAndChips(payload) {
     const c9 = payload.c9;
     const statusBadge = document.getElementById("turn-status-badge");
-    statusBadge.textContent = c9.status;
-    statusBadge.className = statusBadgeClass(c9.status);
-
-    const audBadge = document.getElementById("auditor-badge");
-    const passed = Boolean(c9.narrative.numerical_auditor_passed);
-    audBadge.textContent = passed ? "Numerical Auditor: PASSED" : "Numerical Auditor: FAILED";
-    audBadge.className = passed ? "badge badge-ok" : "badge badge-danger";
-
-    const citStrip = document.getElementById("citation-strip");
-    clearNode(citStrip);
-    for (const cit of c9.narrative.evidence_citations || []) {
-      citStrip.appendChild(el("span", { className: "badge badge-subtle" }, cit));
+    const isStandardSuccess =
+      c9.status === "SUCCESS" || c9.status === "SUCCESS_WITH_CAVEATS";
+    if (isStandardSuccess) {
+      statusBadge.classList.add("hidden");
+    } else {
+      statusBadge.textContent = humanizeStatusLabel(c9.status);
+      statusBadge.className = statusBadgeClass(c9.status);
     }
+
+    const verifiedBtn = document.getElementById("verified-badge");
+    const passed = Boolean(c9.narrative.numerical_auditor_passed);
+    verifiedBtn.textContent = passed ? "✓ Verified" : "! Verification Warning";
+    verifiedBtn.className = passed ? "verified-pill" : "verified-pill verified-pill--warn";
 
     const navBody = document.getElementById("narrative-body");
     renderSafeMarkdown(navBody, c9.narrative.summary_markdown);
@@ -376,47 +592,191 @@
     }
   }
 
-  async function renderVisualStage(c9) {
+  function setChartExportVisible(visible) {
+    const controls = document.getElementById("chart-export-controls");
+    if (!controls) return;
+    controls.classList.toggle("hidden", !visible);
+  }
+
+  function _isDarkColorToken(color) {
+    if (typeof color !== "string") return false;
+    const norm = color.trim().toLowerCase().replace(/\s+/g, "");
+    return norm === "#000000" || norm === "#000" || norm === "black" || norm === "rgb(0,0,0)";
+  }
+
+  function _mergeAxisConfig(themeAxis, rawAxis) {
+    const base = Object.assign({}, themeAxis || {});
+    const src = rawAxis || {};
+    const merged = Object.assign({}, base, src);
+    if (base.tickfont || src.tickfont) {
+      merged.tickfont = Object.assign({}, base.tickfont || {}, src.tickfont || {});
+    }
+    const baseTitle = typeof base.title === "string" ? { text: base.title } : base.title || {};
+    const rawTitle = typeof src.title === "string" ? { text: src.title } : src.title || {};
+    if (base.title !== undefined || src.title !== undefined) {
+      merged.title = Object.assign({}, baseTitle, rawTitle);
+      if (baseTitle.font || rawTitle.font) {
+        merged.title.font = Object.assign({}, baseTitle.font || {}, rawTitle.font || {});
+      }
+    }
+    return merged;
+  }
+
+  function buildThemedPlotlyLayout(rawLayout) {
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    const themeKey = isDark ? "m3_expressive_dark" : "m3_expressive_light";
+    const themeLayout =
+      state.plotlyThemes && state.plotlyThemes[themeKey] && state.plotlyThemes[themeKey].layout
+        ? state.plotlyThemes[themeKey].layout
+        : null;
+
+    const styles = getComputedStyle(document.documentElement);
+    const computedInk = styles.getPropertyValue("--md-sys-color-on-surface").trim();
+    const computedCardBg = styles.getPropertyValue("--md-sys-color-surface-container-lowest").trim();
+    const opaqueBg =
+      computedCardBg ||
+      (themeLayout && themeLayout.paper_bgcolor) ||
+      (isDark ? "#090f0e" : "#ffffff");
+    const inkColor = (themeLayout && themeLayout.font && themeLayout.font.color) || computedInk || (isDark ? "#dde4e2" : "#161d1c");
+
+    const base = {
+      autosize: true,
+      paper_bgcolor: opaqueBg,
+      plot_bgcolor: opaqueBg,
+      margin: { t: 48, r: 24, b: 56, l: 64 },
+      font: Object.assign({}, (themeLayout && themeLayout.font) || { color: inkColor }),
+    };
+    if (themeLayout && Array.isArray(themeLayout.colorway)) {
+      base.colorway = themeLayout.colorway.slice();
+    }
+    if (themeLayout && themeLayout.hoverlabel) {
+      base.hoverlabel = Object.assign({}, themeLayout.hoverlabel);
+    }
+
+    const srcLayout = rawLayout || {};
+    const merged = Object.assign({}, base, srcLayout);
+    merged.paper_bgcolor = opaqueBg;
+    merged.plot_bgcolor = opaqueBg;
+    merged.font = Object.assign({}, base.font, srcLayout.font || {});
+
+    if ((themeLayout && themeLayout.title) || srcLayout.title !== undefined) {
+      const baseTitle =
+        themeLayout && themeLayout.title
+          ? typeof themeLayout.title === "string"
+            ? { text: themeLayout.title }
+            : themeLayout.title
+          : {};
+      const rawTitle =
+        typeof srcLayout.title === "string" ? { text: srcLayout.title } : srcLayout.title || {};
+      merged.title = Object.assign({}, baseTitle, rawTitle);
+      if (baseTitle.font || rawTitle.font) {
+        merged.title.font = Object.assign({}, baseTitle.font || {}, rawTitle.font || {});
+      }
+    }
+
+    if ((themeLayout && themeLayout.xaxis) || srcLayout.xaxis) {
+      merged.xaxis = _mergeAxisConfig(themeLayout && themeLayout.xaxis, srcLayout.xaxis);
+    }
+    if ((themeLayout && themeLayout.yaxis) || srcLayout.yaxis) {
+      merged.yaxis = _mergeAxisConfig(themeLayout && themeLayout.yaxis, srcLayout.yaxis);
+    }
+
+    if (isDark && Array.isArray(srcLayout.shapes)) {
+      merged.shapes = srcLayout.shapes.map((sh) => {
+        if (!sh || typeof sh !== "object") return sh;
+        const cloned = Object.assign({}, sh);
+        if (cloned.line && typeof cloned.line === "object") {
+          const clonedLine = Object.assign({}, cloned.line);
+          if (_isDarkColorToken(clonedLine.color)) {
+            clonedLine.color = inkColor;
+          }
+          cloned.line = clonedLine;
+        }
+        return cloned;
+      });
+    }
+
+    if (isDark && Array.isArray(srcLayout.annotations)) {
+      merged.annotations = srcLayout.annotations.map((ann) => {
+        if (!ann || typeof ann !== "object") return ann;
+        const cloned = Object.assign({}, ann);
+        if (cloned.font && typeof cloned.font === "object") {
+          const clonedFont = Object.assign({}, cloned.font);
+          if (_isDarkColorToken(clonedFont.color)) {
+            clonedFont.color = inkColor;
+          }
+          cloned.font = clonedFont;
+        }
+        if (_isDarkColorToken(cloned.arrowcolor)) {
+          cloned.arrowcolor = inkColor;
+        }
+        return cloned;
+      });
+    }
+
+    return merged;
+  }
+
+  function purgePlotlyStage(stage) {
+    if (stage && window.Plotly && typeof window.Plotly.purge === "function") {
+      for (const node of stage.querySelectorAll(".plotly-host")) {
+        window.Plotly.purge(node);
+      }
+    }
+  }
+
+  async function renderVisualStage(payload) {
+    const renderToken = ++state.visualRenderToken;
+    const c9 = payload.c9;
     const stage = document.getElementById("visual-stage");
-    const modeBadge = document.getElementById("visual-mode-badge");
+    const titleEl = document.getElementById("visual-card-title");
+    purgePlotlyStage(stage);
     clearNode(stage);
+    state.activePlotlyHost = null;
+    setChartExportVisible(false);
+
     const vis = c9.visual;
-    modeBadge.textContent =
-      vis.render_mode + (vis.chart_spec ? " (" + vis.chart_spec.chart_type + ")" : "");
+    if (vis.render_mode === "KPI_CARD") {
+      titleEl.textContent = "Key Metrics";
+    } else if (vis.render_mode === "PLOTLY_CHART") {
+      titleEl.textContent =
+        vis.chart_spec && vis.chart_spec.title ? vis.chart_spec.title : "Visual Analysis";
+    } else if (vis.render_mode === "TABLE_ONLY") {
+      titleEl.textContent = "Tabular Summary";
+    } else {
+      titleEl.textContent = "Analysis Status";
+    }
 
     if (vis.render_mode === "PLOTLY_CHART" && vis.rendered_spec) {
       const host = el("div", { className: "plotly-host" });
       stage.appendChild(host);
       const ok = await ensurePlotlyLoaded();
+      if (renderToken !== state.visualRenderToken) return;
       if (ok && window.Plotly) {
         const specData = Array.isArray(vis.rendered_spec.data) ? vis.rendered_spec.data : [];
-        const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-        const layout = Object.assign(
-          {
-            autosize: true,
-            paper_bgcolor: "transparent",
-            plot_bgcolor: "transparent",
-            font: { color: isDark ? "#e2e8f0" : "#0f172a" },
-            margin: { t: 44, r: 24, b: 56, l: 60 },
-          },
-          vis.rendered_spec.layout || {}
-        );
-        window.Plotly.react(host, specData, layout, {
+        const layout = buildThemedPlotlyLayout(vis.rendered_spec.layout || {});
+        await window.Plotly.react(host, specData, layout, {
           responsive: true,
           displaylogo: false,
         });
+        if (renderToken !== state.visualRenderToken) {
+          if (typeof window.Plotly.purge === "function") window.Plotly.purge(host);
+          return;
+        }
+        state.activePlotlyHost = host;
+        setChartExportVisible(typeof window.Plotly.downloadImage === "function");
       } else {
         clearNode(stage);
         stage.appendChild(
           el(
             "div",
             { className: "empty-state-box" },
-            el("strong", null, "Plotly Chart Offline Fallback"),
+            el("strong", null, "Interactive chart unavailable offline"),
             el("p", null, vis.alt_text),
             el(
               "p",
               { className: "muted-text" },
-              "Stage local plotly.min.js via scripts/stage_plotly_js.py for offline rendering."
+              "Review the Supporting Data table below or stage local Plotly.js for offline charts."
             )
           )
         );
@@ -430,15 +790,18 @@
       if (rows.length) {
         const first = rows[0];
         for (const [k, v] of Object.entries(first)) {
+          const isPct = k.toLowerCase().endsWith("_pct") || k.toLowerCase() === "pct";
+          const formattedVal = typeof v === "number" ? v.toLocaleString() : String(v ?? "—");
           grid.appendChild(
             el(
               "div",
               { className: "kpi-tile" },
-              el("div", { className: "kpi-label" }, k),
+              el("div", { className: "kpi-label" }, humanizeClinicalLabel(k)),
               el(
                 "div",
-                { className: "kpi-value" },
-                typeof v === "number" ? v.toLocaleString() : String(v ?? "—")
+                { className: "kpi-metric" },
+                el("span", { className: "kpi-value" }, formattedVal),
+                isPct && typeof v === "number" ? el("span", { className: "kpi-unit" }, "%") : null
               )
             )
           );
@@ -457,7 +820,7 @@
         el(
           "div",
           { className: "empty-state-box" },
-          el("strong", null, "Tabular Evidence Mode"),
+          el("strong", null, "Tabular Evidence"),
           el("p", null, vis.alt_text)
         )
       );
@@ -468,7 +831,7 @@
       el(
         "div",
         { className: "empty-state-box" },
-        el("strong", null, c9.status),
+        el("strong", null, humanizeStatusLabel(c9.status)),
         el("p", null, vis.alt_text)
       )
     );
@@ -477,30 +840,24 @@
   function renderBlock2Table(payload) {
     const container = document.getElementById("table-container");
     const countBadge = document.getElementById("table-count-badge");
-    const fullCsvBtn = document.getElementById("export-full-csv-btn");
-    const previewCsvBtn = document.getElementById("export-preview-csv-btn");
+    const xlsxBtn = document.getElementById("export-xlsx-btn");
+    const csvBtn = document.getElementById("export-csv-btn");
     clearNode(container);
 
     const previewRows = payload.c9.structured_evidence.preview_rows || [];
     const tier3 = payload.tier3;
-
-    if (tier3.has_full_csv && tier3.full_row_count > tier3.preview_row_count) {
-      fullCsvBtn.textContent = "Export Full Result CSV (" + tier3.full_row_count + " rows)";
-      fullCsvBtn.classList.remove("hidden");
-    } else {
-      fullCsvBtn.classList.add("hidden");
-    }
+    const hasExportableRows = previewRows.length > 0 || Boolean(tier3.has_full_csv);
+    xlsxBtn.disabled = !hasExportableRows;
+    csvBtn.disabled = !hasExportableRows;
 
     if (!previewRows.length) {
-      previewCsvBtn.disabled = true;
       countBadge.textContent = "0 rows";
       container.appendChild(
-        el("p", { className: "muted-text" }, "No structured Block 2 rows for this response.")
+        el("p", { className: "muted-text" }, "No structured tabular rows for this response.")
       );
       return;
     }
 
-    previewCsvBtn.disabled = false;
     const cols = Object.keys(previewRows[0]);
     const needle = state.tableFilter.trim().toLowerCase();
     let filtered = previewRows.filter((row) => {
@@ -522,20 +879,25 @@
       });
     }
 
-    countBadge.textContent =
-      "Showing " + filtered.length + " of " + previewRows.length + " preview rows" +
-      (tier3.full_row_count > previewRows.length
-        ? " (total " + tier3.full_row_count + ")"
-        : "");
+    const totalCount = Math.max(previewRows.length, tier3.full_row_count || 0);
+    if (totalCount > previewRows.length) {
+      countBadge.textContent =
+        "Showing " + filtered.length + " of " + totalCount.toLocaleString() + " rows";
+    } else if (filtered.length !== previewRows.length) {
+      countBadge.textContent = filtered.length + " of " + previewRows.length + " rows";
+    } else {
+      countBadge.textContent =
+        previewRows.length + (previewRows.length === 1 ? " row" : " rows");
+    }
 
     const theadRow = el("tr", null);
     for (const c of cols) {
-      const indicator =
-        state.sortCol === c ? (state.sortAsc ? " ▲" : " ▼") : "";
+      const indicator = state.sortCol === c ? (state.sortAsc ? " ▲" : " ▼") : "";
       theadRow.appendChild(
         el(
           "th",
           {
+            title: c,
             onClick: () => {
               if (state.sortCol === c) {
                 state.sortAsc = !state.sortAsc;
@@ -546,7 +908,7 @@
               renderBlock2Table(payload);
             },
           },
-          c + indicator
+          humanizeClinicalLabel(c) + indicator
         )
       );
     }
@@ -556,7 +918,13 @@
       const tr = el("tr", null);
       for (const c of cols) {
         const val = row[c];
-        tr.appendChild(el("td", null, val === null || val === undefined ? "—" : String(val)));
+        const text =
+          val === null || val === undefined
+            ? "—"
+            : typeof val === "number"
+              ? val.toLocaleString()
+              : String(val);
+        tr.appendChild(el("td", null, text));
       }
       tbody.appendChild(tr);
     }
@@ -574,14 +942,18 @@
     host.appendChild(
       el(
         "div",
-        { className: "drawer-section" },
+        { id: "tier2-logic", className: "drawer-section" },
         el("h3", null, "Plain-English Analytical Logic"),
         el("p", null, payload.tier2.logic_summary)
       )
     );
 
     // 2. C4 Resolved Concept Audit Card
-    const c4Section = el("div", { className: "drawer-section" }, el("h3", null, "Resolved Concept Audit (C4)"));
+    const c4Section = el(
+      "div",
+      { id: "tier2-concepts", className: "drawer-section" },
+      el("h3", null, "Resolved Concept Audit (C4)")
+    );
     const csets = payload.c9.telemetry.concept_sets || [];
     if (!csets.length) {
       c4Section.appendChild(el("p", { className: "muted-text" }, "No C4 concept sets attached."));
@@ -648,7 +1020,7 @@
     // 3. C5 Session State DAG Timeline + 1-click UNDO_STEP
     const tlSection = el(
       "div",
-      { className: "drawer-section" },
+      { id: "tier2-timeline", className: "drawer-section" },
       el("h3", null, "C5 Session State DAG Timeline")
     );
     const tlList = el("div", { className: "timeline-list" });
@@ -695,7 +1067,7 @@
           "button",
           {
             type: "button",
-            className: "btn btn-sm btn-secondary",
+            className: "btn btn-sm btn-tonal",
             onClick: () => inspectHistoricalVersion(node.turn_seq),
           },
           isViewing ? "Inspecting" : "Inspect (Read-Only)"
@@ -728,13 +1100,13 @@
     // 4. Statistical Diagnostics Card (C7)
     const statSection = el(
       "div",
-      { className: "drawer-section" },
+      { id: "tier2-stats", className: "drawer-section" },
       el("h3", null, "Statistical Diagnostics (C7)")
     );
     const stats = payload.c9.structured_evidence.statistical_results || [];
     if (!stats.length) {
       statSection.appendChild(
-        el("p", { className: "muted-text" }, "Tier 1 descriptive turn (no inferential C7 test).")
+        el("p", { className: "muted-text" }, "Descriptive analysis (no inferential C7 test).")
       );
     } else {
       for (const s of stats) {
@@ -785,6 +1157,22 @@
       }
     }
     host.appendChild(statSection);
+
+    // 5. Glass-Box Receipt References (Relocated off Tier 1)
+    const citations = payload.c9.narrative.evidence_citations || [];
+    if (citations.length) {
+      const refSection = el(
+        "div",
+        { className: "drawer-section" },
+        el("h3", null, "Provenance Receipts"),
+        el(
+          "div",
+          { className: "card-title-group" },
+          ...citations.map((cit) => el("code", { className: "badge badge-subtle" }, cit))
+        )
+      );
+      host.appendChild(refSection);
+    }
   }
 
   function renderTier3Tab() {
@@ -792,6 +1180,11 @@
     clearNode(host);
     const payload = state.currentTurn;
     const tab = state.activeTab;
+
+    if (tab === "presets") {
+      renderTier3PresetsTab(host);
+      return;
+    }
 
     if (tab === "m6") {
       renderTier3M6Tab(host);
@@ -804,7 +1197,7 @@
     }
 
     if (!payload) {
-      host.appendChild(el("p", { className: "muted-text" }, "Run a query to inspect Tier 3 telemetry."));
+      host.appendChild(el("p", { className: "muted-text" }, "Run an analysis to inspect Tier 3 telemetry."));
       return;
     }
 
@@ -858,11 +1251,19 @@
           "div",
           { className: "card-title-group" },
           el("strong", null, "Attempt #" + r.attempt_number),
-          el("span", { className: r.execution_succeeded ? "badge badge-ok" : "badge badge-danger" }, r.execution_succeeded ? "SUCCEEDED" : (r.failure_bucket || "FAILED")),
+          el(
+            "span",
+            { className: r.execution_succeeded ? "badge badge-ok" : "badge badge-danger" },
+            r.execution_succeeded ? "SUCCEEDED" : r.failure_bucket || "FAILED"
+          ),
           el("span", { className: "badge" }, "Role: " + r.executed_role),
           el("span", { className: "badge" }, "AST: " + (r.ast_passed ? "PASS" : "FAIL")),
           r.explain_plan
-            ? el("span", { className: "badge" }, "Cost: " + r.explain_plan.top_total_cost + " · Est Rows: " + r.explain_plan.estimated_rows)
+            ? el(
+                "span",
+                { className: "badge" },
+                "Cost: " + r.explain_plan.top_total_cost + " · Est Rows: " + r.explain_plan.estimated_rows
+              )
             : null,
           el("span", { className: "badge" }, r.elapsed_ms + " ms · " + r.row_count + " rows")
         )
@@ -876,7 +1277,7 @@
         host.appendChild(
           el(
             "div",
-            { className: "caveat-banner" },
+            { className: "caveat-banner caveat-banner--warning" },
             "Attempt #" + diag.attempt_number + " Refiner Feedback: " + diag.refiner_feedback
           )
         );
@@ -905,18 +1306,68 @@
           "] " +
           o.node_type +
           (o.relation_name ? " on " + o.relation_name : "") +
-          (o.total_cost !== null ? " (cost=" + o.total_cost + ", rows=" + (o.plan_rows ?? "?") + ")" : "")
+          (o.total_cost !== null
+            ? " (cost=" + o.total_cost + ", rows=" + (o.plan_rows ?? "?") + ")"
+            : "")
       );
       host.appendChild(el("pre", { className: "code-block" }, opLines.join("\n")));
     }
   }
 
+  function renderTier3PresetsTab(host) {
+    host.appendChild(
+      el(
+        "p",
+        { className: "muted-text" },
+        "Relocated T1–T6 benchmark preset scenarios for engineering testing and demonstrations."
+      )
+    );
+    const grid = el("div", { className: "presets-tab-grid" });
+    for (const preset of state.demoPresets || []) {
+      grid.appendChild(
+        el(
+          "button",
+          {
+            type: "button",
+            className: "preset-chip",
+            onClick: () => runQuery(preset.query),
+          },
+          preset.label
+        )
+      );
+    }
+    host.appendChild(grid);
+  }
+
   function renderTier3DQTab(host, payload) {
-    if (payload && payload.tier3.dq_caveat_details.length) {
-      host.appendChild(el("h3", null, "Active Turn DQ Caveats"));
+    const activeTurnCaveats = [];
+    const seenIds = new Set();
+    if (payload && payload.tier3 && Array.isArray(payload.tier3.dq_caveat_details)) {
       for (const cav of payload.tier3.dq_caveat_details) {
+        seenIds.add(cav.caveat_id);
+        activeTurnCaveats.push({ id: cav.caveat_id, message: cav.message });
+      }
+    }
+    if (payload && Array.isArray(payload.presented_caveats)) {
+      for (const pc of payload.presented_caveats) {
+        if (pc.kind === "dq_caveat") {
+          const cid = pc.raw_id || "dq_note";
+          if (!seenIds.has(cid)) {
+            seenIds.add(cid);
+            activeTurnCaveats.push({ id: cid, message: pc.raw_message || pc.plain_english });
+          }
+        }
+      }
+    }
+    if (activeTurnCaveats.length) {
+      host.appendChild(el("h3", null, "Active Turn DQ Caveats (Raw Check IDs)"));
+      for (const cav of activeTurnCaveats) {
         host.appendChild(
-          el("div", { className: "caveat-banner" }, "[" + cav.caveat_id + "] " + cav.message)
+          el(
+            "div",
+            { className: "caveat-banner caveat-banner--warning", style: "margin-bottom:8px" },
+            "[" + cav.id + "] " + cav.message
+          )
         );
       }
     }
@@ -953,7 +1404,11 @@
       null,
       rows.map((r) => el("tr", null, r.map((cell) => el("td", null, String(cell ?? "—")))))
     );
-    return el("div", { className: "table-container" }, el("table", { className: "data-table" }, el("thead", null, trHead), tbody));
+    return el(
+      "div",
+      { className: "table-container" },
+      el("table", { className: "data-table" }, el("thead", null, trHead), tbody)
+    );
   }
 
   async function renderTier3M6Tab(host) {
@@ -1088,13 +1543,12 @@
   }
 
   function resetWorkspaceView() {
+    state.visualRenderToken++;
     const stage = document.getElementById("visual-stage");
-    if (stage && window.Plotly && typeof window.Plotly.purge === "function") {
-      for (const host of stage.querySelectorAll(".plotly-host")) {
-        window.Plotly.purge(host);
-      }
-    }
+    purgePlotlyStage(stage);
     if (stage) clearNode(stage);
+    state.activePlotlyHost = null;
+    setChartExportVisible(false);
 
     state.currentTurn = null;
     state.sortCol = null;
@@ -1106,17 +1560,10 @@
     const searchInput = document.getElementById("table-search-input");
     if (searchInput) searchInput.value = "";
 
-    const verBadge = document.getElementById("scope-version-badge");
-    if (verBadge) verBadge.textContent = "No active cohort";
+    const scopeBar = document.getElementById("cohort-scope-bar");
+    if (scopeBar) scopeBar.classList.add("hidden");
     const scopeBody = document.getElementById("scope-body");
-    if (scopeBody) {
-      clearNode(scopeBody);
-      scopeBody.appendChild(
-        document.createTextNode(
-          "Submit a clinical query or choose a preset above to initialize a governed cohort session."
-        )
-      );
-    }
+    if (scopeBody) clearNode(scopeBody);
 
     const caveatStrip = document.getElementById("caveat-strip");
     if (caveatStrip) {
@@ -1135,7 +1582,7 @@
     if (tier2Host) {
       clearNode(tier2Host);
       tier2Host.appendChild(
-        el("p", { className: "muted-text" }, "Run a query to inspect clinical verification artifacts.")
+        el("p", { className: "muted-text" }, "Run an analysis to inspect clinical verification details.")
       );
     }
     renderTier3Tab();
@@ -1154,9 +1601,9 @@
     const histBanner = document.getElementById("historical-banner");
     const histDetail = document.getElementById("historical-banner-detail");
     if (payload.is_historical_view) {
-      const c5Text = payload.c5_state_version ? " · C5 v" + payload.c5_state_version : "";
+      const c5Text = payload.c5_state_version ? " · Cohort v" + payload.c5_state_version : "";
       histDetail.textContent =
-        "Inspecting Turn #" +
+        "Inspecting Step #" +
         payload.turn_seq +
         c5Text +
         " (read-only; active session head is unchanged).";
@@ -1166,9 +1613,9 @@
     }
 
     renderScopeBar(payload);
-    renderNonSuppressibleCaveats(payload.c9);
+    renderNonSuppressibleCaveats(payload);
     renderNarrativeAndChips(payload);
-    await renderVisualStage(payload.c9);
+    await renderVisualStage(payload);
     renderBlock2Table(payload);
     renderTier2Drawer(payload);
     renderTier3Tab();
@@ -1184,20 +1631,15 @@
       const seen = new Set();
       for (const s of sessions) {
         seen.add(s.session_id);
-        const verPart =
-          s.latest_c5_version !== null && s.latest_c5_version !== undefined
-            ? "v" + s.latest_c5_version + ", "
-            : "";
-        const opt = el(
-          "option",
-          { value: s.session_id },
-          s.session_id + " (" + verPart + s.turn_count + " turns)"
-        );
+        const stepWord = s.turn_count === 1 ? "step" : "steps";
+        const label =
+          formatQuerySnippet(s.latest_query, 42) + " · " + s.turn_count + " " + stepWord;
+        const opt = el("option", { value: s.session_id }, label);
         if (s.session_id === state.sessionId) opt.selected = true;
         sel.appendChild(opt);
       }
       if (!seen.has(state.sessionId)) {
-        const opt = el("option", { value: state.sessionId }, state.sessionId + " (new)");
+        const opt = el("option", { value: state.sessionId }, "New analysis");
         opt.selected = true;
         sel.prepend(opt);
       }
@@ -1210,7 +1652,8 @@
     showError("");
     const submitBtn = document.getElementById("submit-query-btn");
     const queryInput = document.getElementById("query-input");
-    const cacheMode = document.getElementById("cache-mode-select").value;
+    const cacheSelect = document.getElementById("cache-mode-select");
+    const cacheMode = cacheSelect ? cacheSelect.value : "WARM";
     queryInput.value = userQuery;
     submitBtn.disabled = true;
     try {
@@ -1247,7 +1690,8 @@
 
   async function undoToVersion(targetC5Version) {
     showError("");
-    const cacheMode = document.getElementById("cache-mode-select").value;
+    const cacheSelect = document.getElementById("cache-mode-select");
+    const cacheMode = cacheSelect ? cacheSelect.value : "WARM";
     try {
       const payload = await apiFetch(
         "/api/sessions/" + encodeURIComponent(state.sessionId) + "/undo",
@@ -1267,8 +1711,9 @@
     }
   }
 
-  function triggerCsvExport(scope) {
+  function triggerCsvExport() {
     if (!state.currentTurn) return;
+    const scope = state.currentTurn.tier3 && state.currentTurn.tier3.has_full_csv ? "full" : "preview";
     const url =
       "/api/sessions/" +
       encodeURIComponent(state.currentTurn.session_id) +
@@ -1279,7 +1724,47 @@
     window.location.assign(url);
   }
 
+  function triggerXlsxExport() {
+    if (!state.currentTurn) return;
+    const url =
+      "/api/sessions/" +
+      encodeURIComponent(state.currentTurn.session_id) +
+      "/turns/" +
+      encodeURIComponent(String(state.currentTurn.turn_seq)) +
+      "/export.xlsx";
+    window.location.assign(url);
+  }
+
+  async function triggerChartDownload(format) {
+    if (
+      !state.currentTurn ||
+      !state.activePlotlyHost ||
+      !window.Plotly ||
+      typeof window.Plotly.downloadImage !== "function"
+    ) {
+      return;
+    }
+    const baseName =
+      "clinicalprism_" +
+      String(state.currentTurn.session_id).replace(/[^A-Za-z0-9._-]+/g, "_") +
+      "_t" +
+      state.currentTurn.turn_seq;
+    try {
+      await window.Plotly.downloadImage(state.activePlotlyHost, {
+        format: format === "svg" ? "svg" : "png",
+        filename: baseName,
+        width: 1200,
+        height: 700,
+        scale: 2,
+      });
+    } catch (err) {
+      showError("Unable to download chart image: " + err.message);
+    }
+  }
+
   async function init() {
+    applyTheme(readSavedTheme());
+
     document.getElementById("query-form").addEventListener("submit", (e) => {
       e.preventDefault();
       const q = document.getElementById("query-input").value.trim();
@@ -1332,11 +1817,40 @@
       if (state.currentTurn) renderBlock2Table(state.currentTurn);
     });
 
-    document.getElementById("export-preview-csv-btn").addEventListener("click", () => {
-      triggerCsvExport("preview");
+    document.getElementById("export-xlsx-btn").addEventListener("click", triggerXlsxExport);
+    document.getElementById("export-csv-btn").addEventListener("click", triggerCsvExport);
+    document.getElementById("download-png-btn").addEventListener("click", () => {
+      triggerChartDownload("png");
     });
-    document.getElementById("export-full-csv-btn").addEventListener("click", () => {
-      triggerCsvExport("full");
+    document.getElementById("download-svg-btn").addEventListener("click", () => {
+      triggerChartDownload("svg");
+    });
+
+    document.getElementById("verified-badge").addEventListener("click", () => {
+      openTier2Drawer("tier2-logic");
+    });
+
+    // Developer / Inspector Popover toggle + outside-click / Escape close
+    const devBtn = document.getElementById("dev-menu-btn");
+    const devPopover = document.getElementById("dev-menu-popover");
+    devBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const willOpen = devPopover.classList.contains("hidden");
+      setDevPopoverOpen(willOpen);
+    });
+    document.addEventListener("click", (ev) => {
+      if (!devPopover.classList.contains("hidden")) {
+        const anchor = devBtn.parentElement;
+        if (anchor && !anchor.contains(ev.target)) {
+          setDevPopoverOpen(false);
+        }
+      }
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && !devPopover.classList.contains("hidden")) {
+        setDevPopoverOpen(false);
+        devBtn.focus();
+      }
     });
 
     const tier2 = document.getElementById("tier2-drawer");
@@ -1357,6 +1871,7 @@
       const willShow = tier3.classList.contains("hidden");
       tier3.classList.toggle("hidden", !willShow);
       tier3Btn.setAttribute("aria-expanded", String(willShow));
+      setDevPopoverOpen(false);
       if (willShow) renderTier3Tab();
     });
     document.getElementById("close-tier3-btn").addEventListener("click", () => {
@@ -1377,40 +1892,36 @@
     themeBtn.addEventListener("click", () => {
       const curr = document.documentElement.getAttribute("data-theme") || "light";
       const next = curr === "light" ? "dark" : "light";
-      document.documentElement.setAttribute("data-theme", next);
-      themeBtn.textContent = next === "light" ? "Dark Mode" : "Light Mode";
-      if (state.currentTurn) renderVisualStage(state.currentTurn.c9);
+      applyTheme(next);
+      if (state.currentTurn) renderVisualStage(state.currentTurn);
     });
 
     try {
+      try {
+        state.plotlyThemes = await apiFetch("/static/plotly_theme.json");
+      } catch (_themeErr) {
+        state.plotlyThemes = null;
+      }
+
       const health = await apiFetch("/api/health");
       const modeBadge = document.getElementById("mode-badge");
       modeBadge.textContent = health.mode === "live" ? "LIVE PG18" : "OFFLINE DEMO";
-      modeBadge.className = health.mode === "live" ? "badge badge-ok" : "badge badge-info";
-      document.getElementById("manifest-badge").textContent = "manifest: " + health.manifest_id;
+      modeBadge.className =
+        health.mode === "live"
+          ? "status-pill status-pill--ok"
+          : "status-pill status-pill--info";
+      document.getElementById("manifest-badge").textContent = health.manifest_id;
 
-      const presetStrip = document.getElementById("preset-strip");
-      clearNode(presetStrip);
-      for (const preset of health.demo_presets || []) {
-        presetStrip.appendChild(
-          el(
-            "button",
-            {
-              type: "button",
-              className: "preset-chip",
-              onClick: () => runQuery(preset.query),
-            },
-            preset.label
-          )
-        );
-      }
+      state.demoPresets = health.demo_presets || [];
+      state.starterPrompts = health.starter_prompts || [];
+      renderStarterPrompts(state.starterPrompts);
 
       const dqRes = await apiFetch("/api/dq");
       state.dqSummary = dqRes.dq_audit_summary || null;
       await refreshSessionsList();
       updatePlotlyBadge();
     } catch (err) {
-      showError("Failed to initialize Desktop UI: " + err.message);
+      showError("Failed to initialize ClinicalPrism UI: " + err.message);
     }
   }
 

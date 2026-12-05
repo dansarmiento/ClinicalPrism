@@ -6,7 +6,7 @@ import hashlib
 import uuid
 from typing import Any
 
-from desktop_ui.models import DemoPreset
+from desktop_ui.models import DemoPreset, StarterPrompt
 from engine.contracts import (
     BasePopulationSpec,
     ChartSpec,
@@ -67,6 +67,29 @@ from engine.orchestrator import (
     load_dq_audit_summary,
 )
 from engine.orchestrator.session_state import DEFAULT_OBSERVATION_PERIOD_RULE
+
+STARTER_PROMPTS: tuple[StarterPrompt, ...] = (
+    StarterPrompt(
+        title="Type 2 Diabetes Prevalence",
+        description="Count distinct patients with diagnosed Type 2 diabetes across the cohort.",
+        query="How many patients have Type 2 diabetes?",
+    ),
+    StarterPrompt(
+        title="Hypertension by Gender",
+        description="Break down essential hypertension prevalence across demographic groups.",
+        query="Show essential hypertension patients broken down by gender",
+    ),
+    StarterPrompt(
+        title="Monthly Diabetes Trends",
+        description="Track monthly Type 2 diabetes patterns over time with exportable series data.",
+        query="Show the monthly trend of type 2 diabetes mellitus since 2020",
+    ),
+    StarterPrompt(
+        title="Medication Outcomes Comparison",
+        description="Compare HbA1c outcomes between metformin and lisinopril subgroups.",
+        query="Compare HbA1c between patients taking metformin vs lisinopril",
+    ),
+)
 
 DEMO_PRESETS: tuple[DemoPreset, ...] = (
     DemoPreset(
@@ -299,6 +322,40 @@ def _c4_metformin() -> ConceptSetContract:
     )
 
 
+def _c4_lisinopril() -> ConceptSetContract:
+    return ConceptSetContract(
+        concept_set_id="cset-lisinopril-1308216",
+        entity_span="lisinopril",
+        confidence_band=ConfidenceBand.HIGH,
+        concepts=(
+            GroundedConceptItem(
+                concept_id=1308216,
+                vocabulary_id="RxNorm",
+                domain_id=OMOPDomain.DRUG,
+                standard_concept="S",
+                concept_name="lisinopril",
+                include_descendants=True,
+                include_mapped=False,
+                is_excluded=False,
+            ),
+        ),
+        resolved_descendant_count=18,
+        matched_distinct_person_count=1260,
+        dominant_unit_concept_id=None,
+        unit_homogeneity_flag=True,
+        excluded_concept_ids=(),
+        rrf_provenance=(
+            RRFProvenanceRecord(
+                concept_id=1308216,
+                lexical_rank=1,
+                vector_rank=1,
+                rrf_score=0.032787,
+                matched_synonym="lisinopril",
+            ),
+        ),
+    )
+
+
 def _c4_sulfonylurea() -> ConceptSetContract:
     return ConceptSetContract(
         concept_set_id="cset-sulfonylurea-1597756",
@@ -483,8 +540,14 @@ class DemoOrchestratorAdapter:
             return self._build_t6_zero_cohort(request, trace_id, prior_state)
         elif "small-cell" in ql or "small cell" in ql or "sulfonylurea" in ql:
             result = self._build_t5_small_cell(request, trace_id, prior_state)
+        elif "lisinopril" in ql and ("metformin" in ql or "compare" in ql):
+            result = self._build_t5_metformin_vs_lisinopril(request, trace_id, prior_state)
         elif "pathway" in ql or "sankey" in ql:
             result = self._build_t5_sankey(request, trace_id, prior_state)
+        elif "hypertension" in ql and (
+            "gender" in ql or "by sex" in ql or "breakdown" in ql or "break down" in ql
+        ):
+            result = self._build_t1_htn_bar(request, trace_id, prior_state)
         elif "retry" in ql or "hypertension" in ql:
             result = self._build_t3_retry(request, trace_id, prior_state)
         elif "monthly" in ql or "trend" in ql or "hba1c" in ql:
@@ -852,7 +915,7 @@ class DemoOrchestratorAdapter:
                         "type": "bar",
                         "x": ["Female", "Male"],
                         "y": [742, 686],
-                        "marker": {"color": ["#0f766e", "#0284c7"]},
+                        "marker": {"color": ["#0072B2", "#E69F00"]},
                     }
                 ],
                 "layout": {
@@ -885,6 +948,107 @@ class DemoOrchestratorAdapter:
             plan=plan,
             sql_text=sql,
             patient_count=1428,
+            caveat_banners=(),
+            dq_refs=(),
+            extra_rows=rows,
+            visual_override=visual,
+        )
+
+    def _build_t1_htn_bar(
+        self,
+        request: OrchestratorTurnRequest,
+        trace_id: str,
+        prior: SessionCohortState | None,
+    ) -> OrchestratorTurnResult:
+        c4 = _c4_htn()
+        ver, parent = self._next_version_pair(prior)
+        state = SessionCohortState(
+            session_id=request.session_id,
+            state_version=ver,
+            parent_version=parent,
+            base_population=_default_base_pop(),
+            active_concept_set_ids=(c4.concept_set_id,),
+            inclusion_criteria=(
+                CohortFilterCriterion(
+                    criterion_id="inc-htn",
+                    concept_set_id=c4.concept_set_id,
+                    label="Essential hypertension",
+                ),
+            ),
+            turn_diff_summary=(
+                "Initialized cohort; included=[Essential hypertension]; breakdown=gender_name"
+                if parent is None
+                else f"Extended v{parent} (ADD_BREAKDOWN); breakdown=gender_name"
+            ),
+        )
+        rows = (
+            {"gender_name": "Female", "patient_count": 1784},
+            {"gender_name": "Male", "patient_count": 1628},
+        )
+        sql = (
+            "SELECT mps.gender_name, COUNT(DISTINCT mc.person_id) AS patient_count\n"
+            "FROM analytics_mart.mart_conditions mc\n"
+            "JOIN analytics_mart.mart_patient_summary mps ON mps.person_id = mc.person_id\n"
+            "JOIN vocab.concept_ancestor ca ON ca.descendant_concept_id = mc.condition_concept_id\n"
+            "WHERE ca.ancestor_concept_id = 320128\n"
+            "GROUP BY mps.gender_name\n"
+            "ORDER BY patient_count DESC\n"
+            "LIMIT 5000;"
+        )
+        q_hash = _sha256(sql)
+        visual = VisualBlock(
+            render_mode=VisualRenderMode.PLOTLY_CHART,
+            alt_text=(
+                "Bar chart showing 1,784 Female and 1,628 Male essential hypertension patients."
+            ),
+            chart_spec=ChartSpec(
+                chart_type=ChartType.BAR,
+                title="Essential Hypertension Cohort by Gender",
+                x_field="gender_name",
+                y_field="patient_count",
+                x_label="Gender",
+                y_label="Distinct Patients",
+                source_query_hash=q_hash,
+            ),
+            rendered_spec={
+                "data": [
+                    {
+                        "type": "bar",
+                        "x": ["Female", "Male"],
+                        "y": [1784, 1628],
+                        "marker": {"color": ["#0072B2", "#E69F00"]},
+                    }
+                ],
+                "layout": {
+                    "title": {"text": "Essential Hypertension Cohort by Gender"},
+                    "xaxis": {"title": {"text": "Gender"}},
+                    "yaxis": {"title": {"text": "Distinct Patients"}},
+                },
+            },
+        )
+        routing = IntentRoutingDecision(
+            operation=ConversationalOperation.ADD_BREAKDOWN,
+            analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+            confidence=0.97,
+            routing_rationale="Demographic breakdown by gender for essential hypertension.",
+            breakdown_dimensions=("gender_name",),
+        )
+        plan = AnalyticalQueryPlan(
+            plan_mode=PlanMode.DEMOGRAPHIC_BREAKDOWN,
+            analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+            target_tables=("analytics_mart.mart_conditions", "analytics_mart.mart_patient_summary"),
+            enforced_row_limit=5000,
+            concept_set_ids=(c4.concept_set_id,),
+        )
+        return self._commit_state_and_build_kpi(
+            request=request,
+            trace_id=trace_id,
+            state=state,
+            concept_sets=(c4,),
+            routing=routing,
+            plan=plan,
+            sql_text=sql,
+            patient_count=3412,
             caveat_banners=(),
             dq_refs=(),
             extra_rows=rows,
@@ -1977,13 +2141,13 @@ class DemoOrchestratorAdapter:
                         "type": "box",
                         "name": "metformin (n=284)",
                         "y": [6.4, 6.7, 7.1, 7.6, 8.2],
-                        "marker": {"color": "#0f766e"},
+                        "marker": {"color": "#0072B2"},
                     },
                     {
                         "type": "box",
                         "name": "sulfonylurea subgroup (n=6, small-cell)",
                         "y": [7.3, 7.55, 7.85, 8.15, 8.4],
-                        "marker": {"color": "#d97706"},
+                        "marker": {"color": "#E69F00"},
                     },
                 ],
                 "layout": {
@@ -2097,6 +2261,297 @@ class DemoOrchestratorAdapter:
             ),
             dq_caveat_refs=(),
             total_latency_ms=64.1,
+            prompt_tokens=0,
+            completion_tokens=0,
+            attempt_diagnostics=(_attempt_diag_for_receipt(rcpt),),
+            response_envelope=envelope,
+        )
+
+    def _build_t5_metformin_vs_lisinopril(
+        self,
+        request: OrchestratorTurnRequest,
+        trace_id: str,
+        prior: SessionCohortState | None,
+    ) -> OrchestratorTurnResult:
+        c_met = _c4_metformin()
+        c_lis = _c4_lisinopril()
+        c_hb = _c4_hba1c()
+        ver, parent = self._next_version_pair(prior)
+        state = SessionCohortState(
+            session_id=request.session_id,
+            state_version=ver,
+            parent_version=parent,
+            base_population=_default_base_pop(),
+            active_concept_set_ids=(
+                c_met.concept_set_id,
+                c_lis.concept_set_id,
+                c_hb.concept_set_id,
+            ),
+            comparison_arms=(
+                ComparisonArmSpec(
+                    arm_id="arm-1", label="Metformin", concept_set_ids=(c_met.concept_set_id,)
+                ),
+                ComparisonArmSpec(
+                    arm_id="arm-2", label="Lisinopril", concept_set_ids=(c_lis.concept_set_id,)
+                ),
+            ),
+            active_unit_concept_id=8554,
+            turn_diff_summary=(
+                "Comparative arms=[Metformin vs Lisinopril]; outcome=HbA1c (unit_concept_id=8554)"
+            ),
+        )
+        sql = (
+            "SELECT arm_label, person_id, value_as_number\n"
+            "FROM analytics_mart.mart_measurements\n"
+            "WHERE measurement_concept_id = 3004410 AND unit_concept_id = 8554\n"
+            "LIMIT 50000;"
+        )
+        rcpt = _success_receipt(
+            receipt_id=f"rcpt-{trace_id}",
+            sql_text=sql,
+            tables=("analytics_mart.mart_measurements", "analytics_mart.mart_drug_exposures"),
+            row_count=2,
+            elapsed_ms=38.2,
+        )
+        stat = StatisticalComputeResult(
+            compute_id=f"stat-{trace_id}",
+            query_hash=rcpt.query_hash,
+            test_family=StatTestFamily.WELCH_T_TEST,
+            parametric_assumption_rationale=(
+                "Welch two-sample t-test applied across large homogeneous HbA1c (%) arms "
+                "(n1=412, n2=368)."
+            ),
+            group_summaries=(
+                GroupSummaryStats(
+                    group_label="Metformin", n=412, mean=7.18, sd=0.82, median=7.1, iqr=0.9
+                ),
+                GroupSummaryStats(
+                    group_label="Lisinopril", n=368, mean=7.46, sd=0.88, median=7.4, iqr=1.0
+                ),
+            ),
+            test_statistic=-4.58,
+            effect_size=EffectSizeEstimate(metric_name="cohens_d", value=-0.33),
+            ci_95=ConfidenceInterval95(lower=-0.47, upper=-0.19, level=0.95),
+            raw_p_value=0.0004,
+            fdr_adjusted_p_value=0.0008,
+            plotting_arrays=(
+                PlottingSeriesData(
+                    series_name="Mean HbA1c (%)",
+                    x_values=("Metformin", "Lisinopril"),
+                    y_values=(7.18, 7.46),
+                ),
+            ),
+            guardrails=(StatGuardrail.OBSERVATIONAL_NON_CAUSAL,),
+        )
+        rows = (
+            {"arm_label": "Metformin", "n": 412, "mean_hba1c_pct": 7.18, "sd": 0.82},
+            {"arm_label": "Lisinopril", "n": 368, "mean_hba1c_pct": 7.46, "sd": 0.88},
+        )
+        tab = TabularResultSet(
+            column_names=("arm_label", "n", "mean_hba1c_pct", "sd"),
+            column_pg_types=("text", "integer", "double precision", "double precision"),
+            rows=(("Metformin", 412, 7.18, 0.82), ("Lisinopril", 368, 7.46, 0.88)),
+            row_count=2,
+            enforced_row_limit=50000,
+            truncated=False,
+        )
+        profile = DataFrameProfile(
+            profile_id=f"prof-{trace_id}",
+            query_hash=rcpt.query_hash,
+            row_count=2,
+            column_count=4,
+            truncated=False,
+            columns=(
+                ColumnProfile(
+                    name="arm_label",
+                    semantic_role=ColumnSemanticRole.NOMINAL_CATEGORICAL,
+                    null_count=0,
+                    null_rate=0.0,
+                    distinct_count=2,
+                    max_label_length=10,
+                ),
+                ColumnProfile(
+                    name="n",
+                    semantic_role=ColumnSemanticRole.COUNT_OR_RATE,
+                    null_count=0,
+                    null_rate=0.0,
+                    distinct_count=2,
+                    max_label_length=3,
+                ),
+                ColumnProfile(
+                    name="mean_hba1c_pct",
+                    semantic_role=ColumnSemanticRole.CONTINUOUS_NUMERIC,
+                    null_count=0,
+                    null_rate=0.0,
+                    distinct_count=2,
+                    max_label_length=4,
+                    unit_concept_id=8554,
+                ),
+                ColumnProfile(
+                    name="sd",
+                    semantic_role=ColumnSemanticRole.CONTINUOUS_NUMERIC,
+                    null_count=0,
+                    null_rate=0.0,
+                    distinct_count=2,
+                    max_label_length=4,
+                ),
+            ),
+            time_series_gap_flag=False,
+            unit_homogeneity_checked=True,
+            unit_homogeneous=True,
+            homogeneous_unit_concept_id=8554,
+        )
+        dq_ref = "warn_completeness_measurement_unit_populated"
+        caveats = (
+            "Observational analysis only; associations do not establish causal treatment effects.",
+            f"[{dq_ref}] Measurement unit completeness warning: 11.5% of raw measurement "
+            "rows lack a UCUM unit_concept_id; query strictly filtered to unit_concept_id=8554.",
+        )
+        visual = VisualBlock(
+            render_mode=VisualRenderMode.PLOTLY_CHART,
+            alt_text=(
+                "Box plot comparing HbA1c (%) between Metformin (n=412, mean 7.18%) "
+                "and Lisinopril (n=368, mean 7.46%)."
+            ),
+            chart_spec=ChartSpec(
+                chart_type=ChartType.BOX,
+                title="HbA1c (%) Comparison: Metformin vs. Lisinopril",
+                x_field="arm_label",
+                y_field="mean_hba1c_pct",
+                x_label="Treatment Arm",
+                y_label="HbA1c (%)",
+                source_query_hash=rcpt.query_hash,
+            ),
+            rendered_spec={
+                "data": [
+                    {
+                        "type": "box",
+                        "name": "Metformin (n=412)",
+                        "y": [6.3, 6.7, 7.1, 7.6, 8.2],
+                        "marker": {"color": "#0072B2"},
+                    },
+                    {
+                        "type": "box",
+                        "name": "Lisinopril (n=368)",
+                        "y": [6.5, 6.9, 7.4, 7.9, 8.6],
+                        "marker": {"color": "#E69F00"},
+                    },
+                ],
+                "layout": {
+                    "title": {"text": "HbA1c (%) Comparison: Metformin vs. Lisinopril"},
+                    "xaxis": {"title": {"text": "Treatment Arm"}},
+                    "yaxis": {"title": {"text": "HbA1c (%)"}},
+                },
+            },
+        )
+        envelope = TriModalResponseEnvelope(
+            response_id=f"resp-{trace_id}",
+            session_id=request.session_id,
+            turn_index=request.turn_index,
+            status=ResponseStatus.SUCCESS_WITH_CAVEATS,
+            narrative=NarrativeBlock(
+                summary_markdown=(
+                    "### Medication Outcomes Comparison (Metformin vs. Lisinopril)\n"
+                    "- **Finding**: `Metformin` patients (n=**412**, mean HbA1c **7.18%**, "
+                    "SD **0.82%**) had lower HbA1c than `Lisinopril` patients (n=**368**, "
+                    "mean **7.46%**, SD **0.88%**).\n"
+                    "- **Statistical Test**: Welch's t-test (Cohen's d=**-0.33**, 95% CI "
+                    "[**-0.47**, **-0.19**], BH-FDR p=**0.0008**)."
+                ),
+                evidence_citations=(
+                    stat.compute_id,
+                    rcpt.receipt_id,
+                    c_met.concept_set_id,
+                    c_lis.concept_set_id,
+                ),
+                caveat_banners=caveats,
+                numerical_auditor_passed=True,
+            ),
+            structured_evidence=StructuredEvidenceBlock(
+                statistical_results=(stat,),
+                dataframe_profile=profile,
+                preview_rows=rows,
+            ),
+            visual=visual,
+            telemetry=GlassBoxTelemetryBlock(
+                trace_id=trace_id,
+                total_latency_ms=58.4,
+                prompt_tokens=0,
+                completion_tokens=0,
+                concept_sets=(c_met, c_lis, c_hb),
+                cohort_state=state,
+                sql_receipts=(rcpt,),
+                dq_caveat_refs=(dq_ref,),
+            ),
+        )
+        routing = IntentRoutingDecision(
+            operation=ConversationalOperation.COMPARE_ARMS,
+            analytical_tier=AnalyticalTier.TIER_2_INFERENTIAL,
+            confidence=0.97,
+            routing_rationale=(
+                "Two-arm inferential comparison of Metformin vs Lisinopril HbA1c outcomes."
+            ),
+        )
+        plan = AnalyticalQueryPlan(
+            plan_mode=PlanMode.COMPARE_ARMS_EXTRACT,
+            analytical_tier=AnalyticalTier.TIER_2_INFERENTIAL,
+            target_tables=(
+                "analytics_mart.mart_measurements",
+                "analytics_mart.mart_drug_exposures",
+            ),
+            active_unit_concept_id=8554,
+            enforced_row_limit=50000,
+            concept_set_ids=(c_met.concept_set_id, c_lis.concept_set_id, c_hb.concept_set_id),
+        )
+        self._store.lock_concept_sets(request.session_id, (c_met, c_lis, c_hb))
+        self._store.save_turn_snapshot(
+            request.session_id,
+            PriorTurnSnapshot(
+                state_version=ver,
+                cohort_state=state,
+                concept_sets=(c_met, c_lis, c_hb),
+                sql_receipts=(rcpt,),
+                query_plan=plan,
+                routing=routing,
+            ),
+        )
+        return OrchestratorTurnResult(
+            trace_id=trace_id,
+            session_id=request.session_id,
+            turn_index=request.turn_index,
+            status=ResponseStatus.SUCCESS_WITH_CAVEATS,
+            routing=routing,
+            query_plan=plan,
+            cohort_state=state,
+            concept_sets=(c_met, c_lis, c_hb),
+            sql_receipts=(rcpt,),
+            tabular_result=tab,
+            statistical_results=(stat,),
+            stage_waterfall=(
+                StageTelemetryEntry(
+                    stage_name="stage1_router", latency_ms=2.1, prompt_tokens=0, completion_tokens=0
+                ),
+                StageTelemetryEntry(
+                    stage_name="stage5_safety_gate",
+                    latency_ms=31.0,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                ),
+                StageTelemetryEntry(
+                    stage_name="stage5b_statistical_compute",
+                    latency_ms=20.4,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                ),
+                StageTelemetryEntry(
+                    stage_name="stage6_handoff",
+                    latency_ms=4.9,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                ),
+            ),
+            dq_caveat_refs=(dq_ref,),
+            total_latency_ms=58.4,
             prompt_tokens=0,
             completion_tokens=0,
             attempt_diagnostics=(_attempt_diag_for_receipt(rcpt),),

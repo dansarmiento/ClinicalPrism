@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import ast
+import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from desktop_ui.caveat_presenter import C2_PLAIN_ENGLISH_REGISTRY, map_c2_caveat
 from desktop_ui.m6_evidence_loader import (
     ForbiddenArtifactPathError,
     M6EvidenceLoader,
@@ -22,6 +26,8 @@ DESKTOP_UI_DIR = REPO_ROOT / "desktop_ui"
 APP_JS_PATH = DESKTOP_UI_DIR / "static" / "app.js"
 INDEX_HTML_PATH = DESKTOP_UI_DIR / "static" / "index.html"
 INSTALL_HOOK_PATH = REPO_ROOT / "scripts" / "install_pre_push_gate.sh"
+LAUNCH_SCRIPT_PATH = REPO_ROOT / "scripts" / "launch.sh"
+DQ_MANIFEST_PATH = REPO_ROOT / "manifests" / "dq_audit_summary.json"
 
 ALLOWED_STDLIB_MODULES = frozenset(sys.stdlib_module_names | {"__future__"}) - {"importlib"}
 ALLOWED_NON_STDLIB_ROOTS = frozenset({"pydantic", "desktop_ui"})
@@ -158,7 +164,7 @@ def test_spa_dom_xss_negative_probes(bad_js: str, bad_html: str) -> None:
 
 
 def test_tier1_caveat_strip_has_zero_dismiss_controls() -> None:
-    """Tier 1 caveat & SMALL_CELL_BLOCKED strip must never have hide/dismiss/close buttons."""
+    """Tier 1 caveat strip forbids dismiss/hide controls while allowing read-only DQ links."""
     html_src = INDEX_HTML_PATH.read_text(encoding="utf-8")
     js_src = APP_JS_PATH.read_text(encoding="utf-8")
     assert 'id="caveat-strip"' in html_src
@@ -171,6 +177,145 @@ def test_tier1_caveat_strip_has_zero_dismiss_controls() -> None:
     fn_body = m.group(0)
     assert "button" not in fn_body.casefold()
     assert "dismiss" not in fn_body.casefold()
+    assert "hide" not in fn_body.casefold()
+    assert "close" not in fn_body.casefold()
+    assert 'href: "#tier3-dq"' in fn_body
+    assert "ev.preventDefault()" in fn_body
+
+
+def test_all_manifest_c2_caveats_map_to_plain_english_without_leaking_internals() -> None:
+    """Every C2 caveat in manifests/dq_audit_summary.json maps cleanly to plain English."""
+    dq_data = json.loads(DQ_MANIFEST_PATH.read_text(encoding="utf-8"))
+    caveats = dq_data["caveats"]
+    assert len(caveats) == 13
+    for cav in caveats:
+        cid = cav["caveat_id"]
+        assert cid in C2_PLAIN_ENGLISH_REGISTRY
+        presented = map_c2_caveat(cid, cav["message"])
+        assert presented.kind == "dq_caveat"
+        assert presented.raw_id == cid
+        assert presented.inspect_target == "tier3_dq"
+        assert "omop_cdm." not in presented.plain_english
+        assert "warn_completeness_" not in presented.plain_english
+        assert "warn_plausibility_" not in presented.plain_english
+
+    # Unknown caveat ID fallback never drops the caveat
+    unknown = map_c2_caveat("warn_custom_future_check", "Custom diagnostic check note.")
+    assert unknown.kind == "dq_caveat"
+    assert unknown.raw_id == "warn_custom_future_check"
+    assert unknown.title == "Custom Future Check"
+    assert unknown.plain_english == "Custom diagnostic check note."
+    assert unknown.inspect_target == "tier3_dq"
+
+
+def test_launch_script_portability_and_safety() -> None:
+    """scripts/launch.sh is executable, portable via BASH_SOURCE, and honors PGHOST/PGPORT."""
+    assert LAUNCH_SCRIPT_PATH.is_file()
+    assert os.access(LAUNCH_SCRIPT_PATH, os.X_OK), "scripts/launch.sh must be executable"
+    src = LAUNCH_SCRIPT_PATH.read_text(encoding="utf-8")
+    assert "set -euo pipefail" in src
+    assert "BASH_SOURCE[0]" in src
+    assert 'PGHOST="${PGHOST:-127.0.0.1}"' in src
+    assert 'PGPORT="${PGPORT:-5432}"' in src
+    assert 'os.environ["PGHOST"]' in src
+    assert 'os.environ["PGPORT"]' in src
+    assert "uv run --offline python" in src
+
+    syntax_proc = subprocess.run(
+        ["bash", "-n", str(LAUNCH_SCRIPT_PATH)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert syntax_proc.returncode == 0, syntax_proc.stderr
+
+    help_proc = subprocess.run(
+        [str(LAUNCH_SCRIPT_PATH), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert help_proc.returncode == 0, help_proc.stderr
+    assert "--demo" in help_proc.stdout
+    assert "--no-open" in help_proc.stdout
+    for bad_args, extra_env in (
+        (["--port", "099999"], {}),
+        (["--port", "0177777"], {}),
+        (["--port", "0"], {}),
+        (["--port", "abc"], {}),
+        (["--no-open"], {"PGPORT": "notaport"}),
+        (["--no-open"], {"PGPORT": "05432"}),
+        (["--no-open"], {"PGHOST": "10.0.0.5"}),
+        (["--no-open"], {"PGPORT": "5433"}),
+    ):
+        env = dict(os.environ)
+        env.update(extra_env)
+        bad_proc = subprocess.run(
+            [str(LAUNCH_SCRIPT_PATH), *bad_args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert bad_proc.returncode == 2, f"Expected exit 2 for {bad_args} {extra_env}"
+        if "PGHOST" in extra_env or extra_env.get("PGPORT") == "5433":
+            assert "127.0.0.1:5432" in bad_proc.stderr
+
+    # --demo remains unaffected by non-default PGHOST/PGPORT
+    demo_env = dict(os.environ)
+    demo_env.update({"PGHOST": "10.0.0.5", "PGPORT": "5433"})
+    demo_help = subprocess.run(
+        [str(LAUNCH_SCRIPT_PATH), "--demo", "--help"],
+        env=demo_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert demo_help.returncode == 0, demo_help.stderr
+    demo_bad_port = subprocess.run(
+        [str(LAUNCH_SCRIPT_PATH), "--demo", "--port", "0"],
+        env=demo_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert demo_bad_port.returncode == 2
+    assert "--port" in demo_bad_port.stderr
+
+
+def test_plotly_theme_okabe_ito_and_spa_render_guards() -> None:
+    """HIGH-01, HIGH-03, MEDIUM-03, LOW-02: Okabe-Ito Plotly theme, opaque bg, purge, & anchor."""
+    theme_path = DESKTOP_UI_DIR / "static" / "plotly_theme.json"
+    themes = json.loads(theme_path.read_text(encoding="utf-8"))
+    expected_okabe_ito = [
+        "#0072B2",
+        "#E69F00",
+        "#009E73",
+        "#CC79A7",
+        "#56B4E9",
+        "#D55E00",
+        "#F0E442",
+    ]
+    for mode_key in ("m3_expressive_dark", "m3_expressive_light"):
+        layout = themes[mode_key]["layout"]
+        assert layout["colorway"][:7] == expected_okabe_ito
+        assert not layout["paper_bgcolor"].startswith("rgba")
+        assert not layout["plot_bgcolor"].startswith("rgba")
+        raw_text = json.dumps(themes[mode_key]).casefold()
+        assert "#ba1a1a" not in raw_text
+        assert "#ffb4ab" not in raw_text
+
+    js_src = APP_JS_PATH.read_text(encoding="utf-8")
+    html_src = INDEX_HTML_PATH.read_text(encoding="utf-8")
+    exporters_src = (DESKTOP_UI_DIR / "exporters.py").read_text(encoding="utf-8")
+
+    assert "arm.arm_label" not in js_src
+    assert "arm.label" in js_src
+    assert "visualRenderToken" in js_src
+    assert "purgePlotlyStage(stage)" in js_src
+    assert '"rgba(0,0,0,0)"' not in js_src
+    assert 'id="tier3-dq"' in html_src
+    assert "register_namespace" not in exporters_src
 
 
 def test_m6_loader_and_plotly_reject_traversal_symlinks_and_holdout(tmp_path: Path) -> None:

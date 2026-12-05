@@ -101,6 +101,26 @@ class Tier3Payload(StrictContractModel):
     preview_row_count: StrictInt = Field(default=0, ge=0)
 
 
+class StarterPrompt(StrictContractModel):
+    """Plain-English clinical starter card shown only on an empty Tier 1 canvas."""
+
+    title: str = Field(min_length=1)
+    description: str = Field(min_length=1)
+    query: str = Field(min_length=1)
+
+
+class PresentedCaveat(StrictContractModel):
+    """Deterministic Tier 1 presentation model for non-suppressible safety and DQ caveats."""
+
+    kind: Literal["guardrail", "dq_caveat", "clinical_notice"]
+    severity: Literal["critical", "warning", "info"]
+    title: str = Field(min_length=1)
+    plain_english: str = Field(min_length=1)
+    raw_id: str | None = None
+    raw_message: str = Field(min_length=1)
+    inspect_target: Literal["tier3_dq", "tier2_stats", "tier2_logic"] | None = None
+
+
 class TurnViewPayload(StrictContractModel):
     """Complete progressive-disclosure payload returned to the browser SPA."""
 
@@ -114,6 +134,7 @@ class TurnViewPayload(StrictContractModel):
     created_at: str = Field(min_length=1)
     is_historical_view: StrictBool = False
     c9: TriModalResponseEnvelope
+    presented_caveats: tuple[PresentedCaveat, ...] = ()
     follow_up_chips: tuple[FollowUpChip, ...] = ()
     tier2: Tier2Payload
     tier3: Tier3Payload
@@ -145,6 +166,7 @@ class HealthPayload(StrictContractModel):
     mode: Literal["live", "demo"]
     manifest_id: str = Field(min_length=1)
     plotly_local_available: StrictBool
+    starter_prompts: tuple[StarterPrompt, ...] = ()
     demo_presets: tuple[DemoPreset, ...] = ()
 
 
@@ -401,8 +423,10 @@ __all__ = [
     "M6C10CaseSummary",
     "M6RunDescriptor",
     "M6RunPayload",
+    "PresentedCaveat",
     "SQLRetryDiff",
     "SessionSummary",
+    "StarterPrompt",
     "Tier2Payload",
     "Tier3Payload",
     "TimelineNode",

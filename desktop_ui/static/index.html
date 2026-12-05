@@ -3,153 +3,224 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ClinicalPrism — Progressive-Disclosure Clinical Intelligence</title>
+  <title>ClinicalPrism — Executive Clinical Intelligence</title>
+  <link rel="stylesheet" href="/static/tokens.css" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Command Bar -->
+    <!-- Top Executive Command Bar (5 Controls Only) -->
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand">
           <span class="brand-mark" aria-hidden="true">◆</span>
           <span class="brand-name">ClinicalPrism</span>
         </div>
-        <span id="mode-badge" class="badge badge-neutral">CONNECTING...</span>
-        <span id="manifest-badge" class="badge badge-subtle">manifest: —</span>
       </div>
       <div class="topbar-right">
-        <label class="session-picker-label" for="session-select">Session</label>
-        <select id="session-select" class="select-input" aria-label="Active session"></select>
-        <button id="new-session-btn" type="button" class="btn btn-secondary">New Session</button>
-        <button id="toggle-tier2-btn" type="button" class="btn btn-secondary" aria-expanded="false">
-          Tier 2 · Clinical Verification
+        <button id="new-session-btn" type="button" class="btn btn-tonal">New Analysis</button>
+        <div class="history-control">
+          <label class="sr-only" for="session-select">Analysis history</label>
+          <select id="session-select" class="select-input history-select" aria-label="Analysis history"></select>
+        </div>
+        <button
+          id="toggle-tier2-btn"
+          type="button"
+          class="btn btn-tonal"
+          aria-expanded="false"
+          aria-controls="tier2-drawer"
+        >
+          Verify Logic
         </button>
-        <button id="toggle-tier3-btn" type="button" class="btn btn-secondary" aria-expanded="false">
-          Tier 3 · Engineering &amp; M6
-        </button>
-        <button id="theme-toggle-btn" type="button" class="btn btn-ghost" aria-label="Toggle color theme">
-          Dark Mode
-        </button>
+        <div class="dev-menu-anchor">
+          <button
+            id="dev-menu-btn"
+            type="button"
+            class="btn btn-ghost"
+            aria-expanded="false"
+            aria-haspopup="true"
+            aria-controls="dev-menu-popover"
+            title="Developer and Inspector settings"
+          >
+            Inspector
+          </button>
+          <div
+            id="dev-menu-popover"
+            class="dev-menu-popover hidden"
+            role="region"
+            aria-label="Developer and Inspector menu"
+          >
+            <div class="popover-section">
+              <span class="section-eyebrow">Environment</span>
+              <div class="popover-meta-row">
+                <span class="popover-label">Data Source</span>
+                <span id="mode-badge" class="status-pill status-pill--neutral">Connecting...</span>
+              </div>
+              <div class="popover-meta-row">
+                <span class="popover-label">Manifest</span>
+                <code id="manifest-badge" class="popover-code">—</code>
+              </div>
+              <div class="popover-meta-row">
+                <span class="popover-label">Chart Engine</span>
+                <span id="plotly-status-badge" class="status-pill status-pill--neutral">Lazy</span>
+              </div>
+            </div>
+            <div class="popover-section">
+              <span class="section-eyebrow">Runtime Options</span>
+              <div class="popover-control-row">
+                <label class="popover-label" for="cache-mode-select">Query Cache</label>
+                <select id="cache-mode-select" class="select-input select-compact" aria-label="Cache mode">
+                  <option value="WARM" selected>WARM</option>
+                  <option value="COLD">COLD</option>
+                </select>
+              </div>
+              <div class="popover-control-row">
+                <span class="popover-label">Appearance</span>
+                <button id="theme-toggle-btn" type="button" class="btn btn-sm btn-tonal" aria-label="Toggle color theme">
+                  Dark Mode
+                </button>
+              </div>
+            </div>
+            <div class="popover-section popover-section--footer">
+              <button
+                id="toggle-tier3-btn"
+                type="button"
+                class="btn btn-tonal btn-full"
+                aria-expanded="false"
+                aria-controls="tier3-inspector"
+              >
+                Tier 3 · Engineering &amp; M6
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </header>
 
-    <!-- Query Composer & 6-Tier Quick Presets -->
+    <!-- Clean Clinical Query Composer -->
     <section class="composer-bar" aria-label="Clinical query composer">
       <form id="query-form" class="query-form">
+        <label class="sr-only" for="query-input">Clinical analysis question</label>
         <input
           id="query-input"
           type="text"
           class="query-input"
-          placeholder="Ask a cohort, longitudinal, inferential, or provenance question across OMOP analytics marts..."
+          placeholder="Ask a clinical question about patient cohorts, trends, or treatment comparisons..."
           maxlength="4000"
           autocomplete="off"
           required
         />
-        <select id="cache-mode-select" class="select-input" aria-label="Cache mode">
-          <option value="WARM" selected>WARM Cache</option>
-          <option value="COLD">COLD Cache</option>
-        </select>
-        <button id="submit-query-btn" type="submit" class="btn btn-primary">Run Analysis</button>
+        <button id="submit-query-btn" type="submit" class="btn btn-primary">Analyze</button>
       </form>
-      <div id="preset-strip" class="preset-strip" aria-label="6-tier benchmark presets"></div>
     </section>
 
     <!-- Main Workspace Layout -->
     <div class="workspace-grid">
-      <!-- TIER 1: Executive Surface (Wired Exclusively to C9 TriModalResponseEnvelope) -->
-      <main id="tier1-canvas" class="tier1-canvas" aria-label="Tier 1 Executive Surface">
-        <!-- Read-only Historical Inspection Banner -->
+      <!-- TIER 1: Client-First Executive Surface -->
+      <main id="tier1-canvas" class="tier1-canvas" aria-label="Clinical Executive Brief">
+        <!-- Preserved Read-Only Historical Inspection Banner -->
         <section id="historical-banner" class="historical-banner hidden" aria-live="polite">
           <div class="historical-banner-text">
             <strong>Historical Read-Only View:</strong>
             <span id="historical-banner-detail"></span>
           </div>
-          <button id="return-head-btn" type="button" class="btn btn-secondary">
+          <button id="return-head-btn" type="button" class="btn btn-tonal btn-sm">
             Return to Active Head
           </button>
         </section>
 
-        <!-- Error / Status Notice -->
+        <!-- Error Notice -->
         <section id="error-banner" class="error-banner hidden" role="alert"></section>
 
-        <!-- Active Cohort Scope Bar (C5 + turn_diff_summary) -->
-        <section id="cohort-scope-bar" class="card scope-bar" aria-label="Active Cohort Scope">
-          <div class="scope-header">
-            <span class="section-eyebrow">Active Cohort Scope (C5)</span>
-            <span id="scope-version-badge" class="badge badge-accent">No active cohort</span>
-          </div>
-          <div id="scope-body" class="scope-body">
-            Submit a clinical query or choose a preset above to initialize a governed cohort session.
-          </div>
+        <!-- Compact Active Cohort Scope Strip (Hidden on empty canvas; chips open Tier 2) -->
+        <section id="cohort-scope-bar" class="scope-bar hidden" aria-label="Active Cohort Scope">
+          <span class="section-eyebrow scope-title">Active Cohort</span>
+          <div id="scope-body" class="scope-body"></div>
         </section>
 
-        <!-- Non-Suppressible Caveat & Guardrail Strip (Zero dismiss/hide controls) -->
+        <!-- Non-Suppressible Safety Guardrails & Plain-English DQ Caveat Strip (Zero dismiss controls) -->
         <section
           id="caveat-strip"
           class="caveat-strip hidden"
-          aria-label="Clinical Caveats and Small-Cell Guardrails"
+          aria-label="Clinical Safety Guardrails and Data Quality Notes"
         ></section>
 
-        <!-- Empty Welcome Placeholder before first query -->
-        <section id="welcome-card" class="card welcome-card">
-          <h1>Headless-First Clinical Cohort Intelligence</h1>
-          <p>
-            Every response is strictly grounded to <code>C9 TriModalResponseEnvelope</code>:
-            3-beat audited narrative, deterministic statistical compute (<code>C7</code>),
-            declarative Plotly visualization, and full Tier 2 / Tier 3 glass-box provenance.
-          </p>
+        <!-- Empty Canvas Hero + 4 Plain-English Clinical Starter Prompt Cards -->
+        <section id="welcome-card" class="welcome-card" aria-label="Start a clinical analysis">
+          <div class="welcome-hero">
+            <p class="welcome-eyebrow">Clinical Cohort Intelligence</p>
+            <h1 class="welcome-title">Ask a clinical question in plain English</h1>
+            <p class="welcome-subtitle">
+              Every finding is verified against standardized clinical vocabularies, audited for
+              numerical accuracy, and ready to export with full cohort documentation.
+            </p>
+          </div>
+          <div id="starter-prompts-grid" class="starter-grid" aria-label="Suggested clinical analyses"></div>
         </section>
 
-        <!-- Tier 1 Narrative + Visual + Block 2 Evidence -->
+        <!-- Active Turn Results -->
         <div id="turn-results-region" class="turn-results-region hidden">
-          <!-- Block 1: 3-Beat Grounded Narrative + Follow-Up Chips -->
-          <section class="card narrative-card" aria-label="Block 1 Grounded Narrative">
+          <!-- Block 1: Executive Summary -->
+          <section class="surface-card narrative-card" aria-label="Executive Summary">
             <div class="card-header">
               <div class="card-title-group">
-                <span class="section-eyebrow">Block 1 · Grounded Clinical Narrative</span>
-                <span id="turn-status-badge" class="badge"></span>
-                <span id="auditor-badge" class="badge"></span>
+                <h2 class="card-heading">Executive Summary</h2>
+                <span id="turn-status-badge" class="status-pill hidden"></span>
               </div>
-              <div id="citation-strip" class="citation-strip"></div>
+              <button
+                id="verified-badge"
+                type="button"
+                class="verified-pill"
+                title="Open clinical verification drawer"
+              >
+                Verified
+              </button>
             </div>
             <div id="narrative-body" class="narrative-body"></div>
-            <div id="followup-chips" class="followup-chips" aria-label="Suggested follow-up queries"></div>
+            <div id="followup-chips" class="followup-chips" aria-label="Suggested follow-up questions"></div>
           </section>
 
-          <!-- Block 3: Visual Stage (PLOTLY_CHART / KPI_CARD / TABLE_ONLY / EMPTY_STATE) -->
-          <section class="card visual-card" aria-label="Block 3 Visual Stage">
+          <!-- Block 3: Visual Analysis (Zero double-boxing around Plotly canvas) -->
+          <section class="chart-card visual-card" aria-label="Visual Analysis">
             <div class="card-header">
               <div class="card-title-group">
-                <span class="section-eyebrow">Block 3 · Analytical Visual</span>
-                <span id="visual-mode-badge" class="badge badge-subtle"></span>
+                <h2 id="visual-card-title" class="card-heading">Visual Analysis</h2>
               </div>
-              <span id="plotly-status-badge" class="badge badge-subtle"></span>
+              <div id="chart-export-controls" class="export-group hidden" aria-label="Chart image downloads">
+                <button id="download-png-btn" type="button" class="btn btn-sm btn-tonal">
+                  Download PNG
+                </button>
+                <button id="download-svg-btn" type="button" class="btn btn-sm btn-tonal">
+                  Download SVG
+                </button>
+              </div>
             </div>
             <div id="visual-stage" class="visual-stage"></div>
           </section>
 
-          <!-- Block 2: Searchable, Sortable, Verbatim CSV-Exportable Table -->
-          <section class="card table-card" aria-label="Block 2 Structured Evidence Table">
+          <!-- Block 2: Supporting Data + Deliverable Export Bar -->
+          <section class="surface-card table-card" aria-label="Supporting Data">
             <div class="card-header table-header">
               <div class="card-title-group">
-                <span class="section-eyebrow">Block 2 · Structured Evidence Table</span>
-                <span id="table-count-badge" class="badge badge-subtle">0 rows</span>
+                <h2 class="card-heading">Supporting Data</h2>
+                <span id="table-count-badge" class="status-pill status-pill--neutral">0 rows</span>
               </div>
               <div class="table-controls">
                 <input
                   id="table-search-input"
                   type="search"
                   class="search-input"
-                  placeholder="Filter table rows..."
-                  aria-label="Filter Block 2 table rows"
+                  placeholder="Filter rows..."
+                  aria-label="Filter supporting data rows"
                 />
-                <button id="export-preview-csv-btn" type="button" class="btn btn-secondary">
-                  Export Block 2 CSV
-                </button>
-                <button id="export-full-csv-btn" type="button" class="btn btn-secondary hidden">
-                  Export Full Result CSV
-                </button>
+                <div class="export-group" aria-label="Deliverable exports">
+                  <button id="export-xlsx-btn" type="button" class="btn btn-sm btn-tonal">
+                    Export Excel (.xlsx)
+                  </button>
+                  <button id="export-csv-btn" type="button" class="btn btn-sm btn-tonal">
+                    Export CSV
+                  </button>
+                </div>
               </div>
             </div>
             <div id="table-container" class="table-container"></div>
@@ -157,34 +228,39 @@
         </div>
       </main>
 
-      <!-- TIER 2: Clinical Verification Drawer (Slide-over) -->
-      <aside id="tier2-drawer" class="tier2-drawer hidden" aria-label="Tier 2 Clinical Verification Drawer">
+      <!-- TIER 2: Clinical Verification Drawer (Collapsed by default) -->
+      <aside id="tier2-drawer" class="tier2-drawer hidden" aria-label="Clinical Verification Drawer">
         <div class="drawer-header">
           <div>
-            <span class="section-eyebrow">Tier 2 · Clinical Verification</span>
-            <h2>Provenance, Cohort DAG &amp; Statistics</h2>
+            <span class="section-eyebrow">Clinical Verification</span>
+            <h2 class="drawer-title">Provenance, Cohort History &amp; Statistics</h2>
           </div>
-          <button id="close-tier2-btn" type="button" class="btn btn-ghost">Close</button>
+          <button id="close-tier2-btn" type="button" class="btn btn-sm btn-ghost">Close</button>
         </div>
         <div id="tier2-content" class="drawer-body">
-          <p class="muted-text">Run a query to inspect clinical verification artifacts.</p>
+          <p class="muted-text">Run an analysis to inspect clinical verification details.</p>
         </div>
       </aside>
     </div>
 
-    <!-- TIER 3: Engineering & Ablation Inspector (Collapsible Panel) -->
-    <section id="tier3-inspector" class="tier3-inspector hidden" aria-label="Tier 3 Engineering and Ablation Inspector">
+    <!-- TIER 3: Engineering & Ablation Inspector (Opened from Developer / Inspector menu or DQ link) -->
+    <section
+      id="tier3-inspector"
+      class="tier3-inspector hidden"
+      aria-label="Tier 3 Engineering and Ablation Inspector"
+    >
       <div class="inspector-header">
         <div>
           <span class="section-eyebrow">Tier 3 · Engineering &amp; Ablation Inspector</span>
-          <h2>SQL Safety Gate (C6), Data Quality (C2), Latency Waterfall &amp; M6 Evidence (C10)</h2>
+          <h2 class="drawer-title">SQL Safety Gate (C6), Data Quality (C2), Latency Waterfall, M6 Evidence &amp; Benchmark Presets</h2>
         </div>
         <div class="inspector-tabs" role="tablist">
           <button type="button" class="tab-btn active" data-tab="sql">SQL &amp; EXPLAIN (C6)</button>
-          <button type="button" class="tab-btn" data-tab="dq">Data Quality (C2)</button>
+          <button id="tier3-dq" type="button" class="tab-btn" data-tab="dq">Data Quality (C2)</button>
           <button type="button" class="tab-btn" data-tab="waterfall">Stage Waterfall</button>
           <button type="button" class="tab-btn" data-tab="m6">M6 Evidence (C10)</button>
-          <button id="close-tier3-btn" type="button" class="btn btn-ghost">Hide</button>
+          <button type="button" class="tab-btn" data-tab="presets">Benchmark Presets (T1–T6)</button>
+          <button id="close-tier3-btn" type="button" class="btn btn-sm btn-ghost">Hide</button>
         </div>
       </div>
       <div id="tier3-content" class="inspector-body"></div>

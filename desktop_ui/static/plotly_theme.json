@@ -1,0 +1,254 @@
+{
+  "m3_expressive_dark": {
+    "layout": {
+      "paper_bgcolor": "#090f0e",
+      "plot_bgcolor": "#090f0e",
+      "font": {
+        "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+        "color": "#dde4e2",
+        "size": 13
+      },
+      "title": {
+        "font": {
+          "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Display\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+          "color": "#dde4e2",
+          "size": 18
+        }
+      },
+      "colorway": [
+        "#0072B2",
+        "#E69F00",
+        "#009E73",
+        "#CC79A7",
+        "#56B4E9",
+        "#D55E00",
+        "#F0E442",
+        "#cbd5e1"
+      ],
+      "xaxis": {
+        "gridcolor": "#3f4947",
+        "linecolor": "#899391",
+        "zerolinecolor": "#899391",
+        "tickfont": {
+          "color": "#bec9c6",
+          "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+          "size": 11
+        },
+        "title": {
+          "font": {
+            "color": "#dde4e2",
+            "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+            "size": 12
+          }
+        }
+      },
+      "yaxis": {
+        "gridcolor": "#3f4947",
+        "linecolor": "#899391",
+        "zerolinecolor": "#899391",
+        "tickfont": {
+          "color": "#bec9c6",
+          "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+          "size": 11
+        },
+        "title": {
+          "font": {
+            "color": "#dde4e2",
+            "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+            "size": 12
+          }
+        }
+      },
+      "legend": {
+        "bgcolor": "#1a2120",
+        "bordercolor": "#3f4947",
+        "borderwidth": 1,
+        "font": {
+          "color": "#dde4e2",
+          "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+          "size": 12
+        }
+      },
+      "hoverlabel": {
+        "bgcolor": "#dde4e2",
+        "bordercolor": "#3f4947",
+        "font": {
+          "color": "#2b3231",
+          "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+          "size": 12
+        }
+      },
+      "colorscale": {
+        "sequential": [
+          [0, "#440154"],
+          [0.25, "#3b528b"],
+          [0.5, "#21918c"],
+          [0.75, "#5ec962"],
+          [1, "#fde725"]
+        ],
+        "diverging": [
+          [0, "#002051"],
+          [0.25, "#414d6b"],
+          [0.5, "#7c7b78"],
+          [0.75, "#bcaf6f"],
+          [1, "#fdea45"]
+        ]
+      },
+      "annotationdefaults": {
+        "arrowcolor": "#bec9c6",
+        "font": {
+          "color": "#dde4e2",
+          "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif"
+        }
+      }
+    },
+    "data": {
+      "bar": [
+        {
+          "marker": {
+            "line": {
+              "color": "#0e1514",
+              "width": 0.5
+            }
+          }
+        }
+      ],
+      "scatter": [
+        {
+          "marker": {
+            "line": {
+              "color": "#0e1514",
+              "width": 0.5
+            }
+          }
+        }
+      ]
+    }
+  },
+  "m3_expressive_light": {
+    "layout": {
+      "paper_bgcolor": "#ffffff",
+      "plot_bgcolor": "#ffffff",
+      "font": {
+        "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+        "color": "#161d1c",
+        "size": 13
+      },
+      "title": {
+        "font": {
+          "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Display\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+          "color": "#161d1c",
+          "size": 18
+        }
+      },
+      "colorway": [
+        "#0072B2",
+        "#E69F00",
+        "#009E73",
+        "#CC79A7",
+        "#56B4E9",
+        "#D55E00",
+        "#F0E442",
+        "#334155"
+      ],
+      "xaxis": {
+        "gridcolor": "#bec9c6",
+        "linecolor": "#6f7977",
+        "zerolinecolor": "#6f7977",
+        "tickfont": {
+          "color": "#3f4947",
+          "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+          "size": 11
+        },
+        "title": {
+          "font": {
+            "color": "#161d1c",
+            "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+            "size": 12
+          }
+        }
+      },
+      "yaxis": {
+        "gridcolor": "#bec9c6",
+        "linecolor": "#6f7977",
+        "zerolinecolor": "#6f7977",
+        "tickfont": {
+          "color": "#3f4947",
+          "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+          "size": 11
+        },
+        "title": {
+          "font": {
+            "color": "#161d1c",
+            "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+            "size": 12
+          }
+        }
+      },
+      "legend": {
+        "bgcolor": "#e9efed",
+        "bordercolor": "#bec9c6",
+        "borderwidth": 1,
+        "font": {
+          "color": "#161d1c",
+          "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+          "size": 12
+        }
+      },
+      "hoverlabel": {
+        "bgcolor": "#2b3231",
+        "bordercolor": "#bec9c6",
+        "font": {
+          "color": "#ecf2f0",
+          "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+          "size": 12
+        }
+      },
+      "colorscale": {
+        "sequential": [
+          [0, "#440154"],
+          [0.25, "#3b528b"],
+          [0.5, "#21918c"],
+          [0.75, "#5ec962"],
+          [1, "#fde725"]
+        ],
+        "diverging": [
+          [0, "#002051"],
+          [0.25, "#414d6b"],
+          [0.5, "#7c7b78"],
+          [0.75, "#bcaf6f"],
+          [1, "#fdea45"]
+        ]
+      },
+      "annotationdefaults": {
+        "arrowcolor": "#3f4947",
+        "font": {
+          "color": "#161d1c",
+          "family": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif"
+        }
+      }
+    },
+    "data": {
+      "bar": [
+        {
+          "marker": {
+            "line": {
+              "color": "#f4fbf8",
+              "width": 0.5
+            }
+          }
+        }
+      ],
+      "scatter": [
+        {
+          "marker": {
+            "line": {
+              "color": "#f4fbf8",
+              "width": 0.5
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -47,6 +47,7 @@ _RE_UNDO = re.compile(r"^/api/sessions/([^/]+)/undo$")
 _RE_TIMELINE = re.compile(r"^/api/sessions/([^/]+)/timeline$")
 _RE_TURN_DETAIL = re.compile(r"^/api/sessions/([^/]+)/turns/([^/]+)$")
 _RE_EXPORT_CSV = re.compile(r"^/api/sessions/([^/]+)/turns/([^/]+)/export\.csv$")
+_RE_EXPORT_XLSX = re.compile(r"^/api/sessions/([^/]+)/turns/([^/]+)/export\.xlsx$")
 _RE_M6_RUN = re.compile(r"^/api/m6/runs/([^/]+)$")
 
 
@@ -310,6 +311,19 @@ class ClinicalPrismRequestHandler(BaseHTTPRequestHandler):
                     "active_head_version": head_seq,
                     "nodes": [n.model_dump(mode="json") for n in nodes],
                 },
+            )
+            return
+
+        m_xlsx = _RE_EXPORT_XLSX.match(decoded_path)
+        if m_xlsx:
+            sid, seq_raw = m_xlsx.group(1), m_xlsx.group(2)
+            turn_seq = _parse_positive_int(seq_raw, "turn_seq")
+            filename, xlsx_bytes = self.server.service.render_xlsx(sid, turn_seq)
+            self._send_bytes(
+                HTTPStatus.OK,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                xlsx_bytes,
+                extra_headers={"Content-Disposition": f'attachment; filename="{filename}"'},
             )
             return
 

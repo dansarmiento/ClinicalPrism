@@ -12,18 +12,30 @@ import sqlite3
 import threading
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from desktop_ui.caveat_presenter import build_presented_caveats
+from desktop_ui.demo_fixtures import _success_receipt
+from desktop_ui.exporters import (
+    _build_worksheet_xml,
+    build_turn_csv,
+    build_turn_xlsx,
+    column_index_to_letter,
+    format_csv_cell,
+    sanitize_download_filename,
+)
 from desktop_ui.m6_receipt_snapshot import FROZEN_MANIFEST_ID, FROZEN_SNAPSHOT_RUN_ID
 from desktop_ui.server import (
     MAX_REQUEST_BODY_BYTES,
     DesktopUIServerConfig,
     create_http_server,
 )
-from desktop_ui.service import DesktopUIServiceConfig
+from desktop_ui.service import DesktopUIServiceConfig, build_live_orchestrator_config
 from desktop_ui.turn_ledger import SQLiteTurnLedger, StoredTurnRecord
 from engine.contracts import (
     AblationEvidenceBundle,
@@ -34,11 +46,15 @@ from engine.contracts import (
     DemographicBounds,
     EvalSplit,
     GlassBoxTelemetryBlock,
+    GroupSummaryStats,
     HardFailVetoFlags,
     NarrativeBlock,
     ResponseStatus,
     SessionCohortState,
     SevenAxisScores,
+    StatGuardrail,
+    StatisticalComputeResult,
+    StatTestFamily,
     StructuredEvidenceBlock,
     TriModalResponseEnvelope,
     VisualBlock,
@@ -50,6 +66,7 @@ from engine.orchestrator import (
     IntentRoutingDecision,
     PriorTurnSnapshot,
     SQLiteSessionStore,
+    TabularResultSet,
 )
 
 
@@ -586,7 +603,463 @@ def test_m6_evidence_api_sanitized_errors_and_http_guards(demo_server) -> None:
         "/api/sessions/sess-t1/turns/0",
         "/api/sessions/sess-t1/turns/abc",
         "/api/sessions/sess-t1/turns/1/export.csv?scope=evil",
+        "/api/sessions/sess-t1/turns/0/export.xlsx",
     ):
         st_bad, _, body_bad = _http_call(base_url, bad_path)
         assert st_bad == 400
         assert b"Traceback" not in body_bad
+
+
+def test_xlsx_export_two_tabs_and_presented_caveats(demo_server) -> None:
+    """PR #1: /api/health starter_prompts, presented_caveats, and valid two-tab OOXML .xlsx."""
+    base_url, _, _, _ = demo_server
+
+    st_h, _, raw_h = _http_call(base_url, "/api/health")
+    assert st_h == 200
+    health = json.loads(raw_h)
+    assert len(health["starter_prompts"]) == 4
+    assert all(p["title"] and p["query"] for p in health["starter_prompts"])
+
+    # Run T2 monthly trend (120 full rows + warn_completeness_measurement_unit_populated caveat)
+    st_t2, _, raw_t2 = _http_call(
+        base_url,
+        "/api/sessions/sess-xlsx/turns",
+        method="POST",
+        body={
+            "user_query": (
+                "Show monthly HbA1c measurement trends over time for Type 2 diabetes patients."
+            )
+        },
+    )
+    assert st_t2 == 200
+    t2 = json.loads(raw_t2)
+    dq_presented = [c for c in t2["presented_caveats"] if c["kind"] == "dq_caveat"]
+    assert len(dq_presented) >= 1
+    assert dq_presented[0]["raw_id"] == "warn_completeness_measurement_unit_populated"
+    assert dq_presented[0]["inspect_target"] == "tier3_dq"
+    assert "omop_cdm." not in dq_presented[0]["plain_english"]
+
+    # Export .xlsx and validate OOXML ZIP archive & XML worksheets
+    x_st, x_hdrs, x_bytes = _http_call(
+        base_url, f"/api/sessions/sess-xlsx/turns/{t2['turn_seq']}/export.xlsx"
+    )
+    assert x_st == 200
+    assert (
+        x_hdrs["content-type"]
+        == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    assert x_hdrs["x-content-type-options"] == "nosniff"
+    assert x_hdrs["content-disposition"] == 'attachment; filename="clinicalprism_sess-xlsx_t1.xlsx"'
+
+    ss_ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    with zipfile.ZipFile(io.BytesIO(x_bytes), "r") as zf:
+        names = set(zf.namelist())
+        assert {
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "xl/workbook.xml",
+            "xl/_rels/workbook.xml.rels",
+            "xl/styles.xml",
+            "xl/worksheets/sheet1.xml",
+            "xl/worksheets/sheet2.xml",
+        }.issubset(names)
+
+        # Verify Excel/Apple Numbers required styles structure (none + gray125 fills)
+        styles_root = ET.fromstring(zf.read("xl/styles.xml"))
+        fill_types = [
+            pf.attrib.get("patternType")
+            for pf in styles_root.findall(".//s:fills/s:fill/s:patternFill", ss_ns)
+        ]
+        assert fill_types[:2] == ["none", "gray125"]
+        assert len(styles_root.findall(".//s:cellXfs/s:xf", ss_ns)) >= 2
+
+        wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+        sheet_names = [sh.attrib["name"] for sh in wb_root.findall(".//s:sheets/s:sheet", ss_ns)]
+        assert sheet_names == ["Results", "Cohort Scope & Verification"]
+
+        # Sheet 1: 1 header row + 120 full cached rows, native numeric cells
+        s1_root = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+        s1_rows = s1_root.findall(".//s:sheetData/s:row", ss_ns)
+        assert len(s1_rows) == 121
+        row2_cells = {c.attrib["r"]: c for c in s1_rows[1].findall("s:c", ss_ns)}
+        assert row2_cells["A2"].attrib["t"] == "inlineStr"
+        assert row2_cells["B2"].attrib["t"] == "n"
+        assert row2_cells["C2"].attrib["t"] == "n"
+
+        # Sheet 2: Cohort Scope, OMOP concept IDs, manifest, query hash, and caveats
+        s2_text = zf.read("xl/worksheets/sheet2.xml").decode("utf-8")
+        assert "201826" in s2_text
+        assert "3004410" in s2_text
+        assert t2["c9"]["telemetry"]["sql_receipts"][0]["query_hash"] in s2_text
+        assert "warn_completeness_measurement_unit_populated" in s2_text
+
+    # Small-cell guardrail turn surfaces critical presented_caveat
+    st_sc, _, raw_sc = _http_call(
+        base_url,
+        "/api/sessions/sess-sc-cav/turns",
+        method="POST",
+        body={
+            "user_query": (
+                "Compare HbA1c between metformin and rare sulfonylurea subgroup (small-cell check)."
+            )
+        },
+    )
+    assert st_sc == 200
+    sc = json.loads(raw_sc)
+    assert any(
+        c["kind"] == "guardrail"
+        and c["severity"] == "critical"
+        and c["raw_id"] == "SMALL_CELL_BLOCKED"
+        for c in sc["presented_caveats"]
+    )
+
+
+def test_exporter_formula_sanitization_booleans_floats_and_xml_hygiene() -> None:
+    """PR #1: bool before int/float, negative numbers preserved, XML control chars & formulas."""
+    assert column_index_to_letter(1) == "A"
+    assert column_index_to_letter(26) == "Z"
+    assert column_index_to_letter(27) == "AA"
+    assert column_index_to_letter(52) == "AZ"
+    assert column_index_to_letter(53) == "BA"
+    assert column_index_to_letter(702) == "ZZ"
+    assert column_index_to_letter(703) == "AAA"
+
+    assert format_csv_cell(True) == "true"
+    assert format_csv_cell(False) == "false"
+    assert format_csv_cell(-42) == "-42"
+    assert format_csv_cell(-0.0687) == "-0.0687"
+    assert format_csv_cell(float("nan")) == "nan"
+    assert format_csv_cell(float("inf")) == "inf"
+    assert format_csv_cell(float("-inf")) == "'-inf"
+    assert format_csv_cell("=SUM(A1:A2)") == "'=SUM(A1:A2)"
+    assert format_csv_cell("+cmd|' /C calc'!A0") == "'+cmd|' /C calc'!A0"
+    assert format_csv_cell("-2+3") == "'-2+3"
+    assert format_csv_cell("@SUM(1,2)") == "'@SUM(1,2)"
+    assert format_csv_cell("  =1+1") == "'  =1+1"
+    assert format_csv_cell("\t=1") == "'\t=1"
+    assert format_csv_cell("\r+1") == "'\r+1"
+    assert sanitize_download_filename('bad/../name";\r\n.xlsx') == "bad_.._name_.xlsx"
+    assert sanitize_download_filename(".xlsx") == "clinicalprism_export.xlsx"
+    assert sanitize_download_filename("...") == "clinicalprism_export"
+    assert sanitize_download_filename("") == "clinicalprism_export"
+
+    # Control-char & Unicode whitespace (NBSP) formula-injection hardening
+    for payload in ("\x00=1", "\x0b=1", "\x0c=1", "\u00a0=1", "\u00a0+CMD()", "\u00a0-2+3"):
+        cleaned = format_csv_cell(payload)
+        assert cleaned.startswith("'")
+
+    # Full XML 1.0 illegal characters (C0, U+FFFE, U+FFFF, lone surrogate) stripped cleanly
+    nf_root = ET.fromstring(
+        _build_worksheet_xml(
+            [
+                [
+                    float("nan"),
+                    float("inf"),
+                    float("-inf"),
+                    "xml\x00\x0b\ufffe\uffff\ud800safe",
+                    "\x00=1",
+                    "\x0b=1",
+                    "\x0c=1",
+                    "\u00a0=1",
+                ]
+            ]
+        )
+    )
+    ss_ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    nf_cells = {c.attrib["r"]: c for c in nf_root.findall(".//s:sheetData/s:row/s:c", ss_ns)}
+    assert nf_cells["A1"].attrib["t"] == "inlineStr"
+    assert nf_cells["B1"].attrib["t"] == "inlineStr"
+    assert nf_cells["C1"].attrib["t"] == "inlineStr"
+    assert nf_cells["C1"].findtext("s:is/s:t", namespaces=ss_ns) == "'-inf"
+    assert nf_cells["D1"].findtext("s:is/s:t", namespaces=ss_ns) == "xmlsafe"
+    assert nf_cells["E1"].findtext("s:is/s:t", namespaces=ss_ns) == "'=1"
+    assert nf_cells["F1"].findtext("s:is/s:t", namespaces=ss_ns) == "'=1"
+    assert nf_cells["G1"].findtext("s:is/s:t", namespaces=ss_ns) == "'=1"
+    assert nf_cells["H1"].findtext("s:is/s:t", namespaces=ss_ns) == "'\u00a0=1"
+
+    # Build a synthetic record exercising bool, negative numbers, control chars, & formulas
+    cols = (
+        "flag_bool",
+        "neg_int",
+        "neg_float",
+        "pos_float",
+        "formula_eq",
+        "formula_plus",
+        "formula_minus",
+        "formula_at",
+        "formula_ws",
+        "ctrl_text",
+    )
+    row = (
+        True,
+        -42,
+        -0.0687,
+        3.1415,
+        "=SUM(A1:A2)",
+        "+1+1",
+        "-2+3",
+        "@SUM(1)",
+        "  =HYPERLINK()",
+        "clean\x00\x0b\x1ftext",
+    )
+    row2 = (False, 0, -1.25, 1.5, "\t=1", "\r+2", "safe", "ok", "ok", "ok")
+    rec = StoredTurnRecord(
+        session_id="sess-edge",
+        turn_seq=1,
+        c5_state_version=None,
+        parent_c5_version=None,
+        advances_c5_state=False,
+        turn_index=0,
+        user_query="=Edge case query\x00",
+        created_at="2026-12-04T00:00:00Z",
+        response_envelope=TriModalResponseEnvelope(
+            response_id="resp-edge",
+            session_id="sess-edge",
+            turn_index=0,
+            status=ResponseStatus.ABSTAIN_OUT_OF_SCOPE,
+            narrative=NarrativeBlock(summary_markdown="ok", numerical_auditor_passed=True),
+            structured_evidence=StructuredEvidenceBlock(),
+            visual=VisualBlock(render_mode=VisualRenderMode.EMPTY_STATE, alt_text="Empty"),
+            telemetry=GlassBoxTelemetryBlock(
+                trace_id="t-edge",
+                total_latency_ms=1.0,
+                prompt_tokens=0,
+                completion_tokens=0,
+            ),
+        ),
+        tabular_result=TabularResultSet(
+            column_names=cols,
+            column_pg_types=tuple("text" for _ in cols),
+            rows=(row, row2),
+            row_count=2,
+            enforced_row_limit=5000,
+            truncated=False,
+        ),
+    )
+
+    csv_name, csv_bytes = build_turn_csv(rec, scope="full")
+    assert csv_name == "clinicalprism_sess-edge_t1_full.csv"
+    parsed = list(csv.DictReader(io.StringIO(csv_bytes.decode("utf-8"))))
+    assert parsed[0]["flag_bool"] == "true"
+    assert parsed[1]["flag_bool"] == "false"
+    assert parsed[0]["neg_int"] == "-42"
+    assert parsed[0]["neg_float"] == "-0.0687"
+    assert parsed[0]["formula_eq"] == "'=SUM(A1:A2)"
+    assert parsed[0]["formula_plus"] == "'+1+1"
+    assert parsed[0]["formula_minus"] == "'-2+3"
+    assert parsed[0]["formula_at"] == "'@SUM(1)"
+    assert parsed[0]["formula_ws"] == "'  =HYPERLINK()"
+    assert parsed[1]["formula_eq"] == "'\t=1"
+    assert parsed[1]["formula_plus"] == "'\r+2"
+
+    xlsx_name, xlsx_bytes = build_turn_xlsx(rec, manifest_id=FROZEN_MANIFEST_ID)
+    assert xlsx_name == "clinicalprism_sess-edge_t1.xlsx"
+    ss_ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as zf:
+        s1 = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+        rows_xml = s1.findall(".//s:sheetData/s:row", ss_ns)
+        r2 = {c.attrib["r"]: c for c in rows_xml[1].findall("s:c", ss_ns)}
+        r3 = {c.attrib["r"]: c for c in rows_xml[2].findall("s:c", ss_ns)}
+
+        # bool emits t="b" (1/0), NEVER t="n"
+        assert r2["A2"].attrib["t"] == "b" and r2["A2"].findtext("s:v", namespaces=ss_ns) == "1"
+        assert r3["A3"].attrib["t"] == "b" and r3["A3"].findtext("s:v", namespaces=ss_ns) == "0"
+        # negative int & float stay native t="n"
+        assert r2["B2"].attrib["t"] == "n" and r2["B2"].findtext("s:v", namespaces=ss_ns) == "-42"
+        assert (
+            r2["C2"].attrib["t"] == "n" and r2["C2"].findtext("s:v", namespaces=ss_ns) == "-0.0687"
+        )
+        assert (
+            r2["D2"].attrib["t"] == "n" and r2["D2"].findtext("s:v", namespaces=ss_ns) == "3.1415"
+        )
+        assert r3["C3"].attrib["t"] == "n" and r3["C3"].findtext("s:v", namespaces=ss_ns) == "-1.25"
+        # formula strings neutralized with leading apostrophe
+        assert r2["E2"].findtext("s:is/s:t", namespaces=ss_ns) == "'=SUM(A1:A2)"
+        assert r2["F2"].findtext("s:is/s:t", namespaces=ss_ns) == "'+1+1"
+        assert r2["G2"].findtext("s:is/s:t", namespaces=ss_ns) == "'-2+3"
+        assert r2["H2"].findtext("s:is/s:t", namespaces=ss_ns) == "'@SUM(1)"
+        assert r2["I2"].findtext("s:is/s:t", namespaces=ss_ns) == "'  =HYPERLINK()"
+        # illegal XML 1.0 control characters stripped
+        assert r2["J2"].findtext("s:is/s:t", namespaces=ss_ns) == "cleantext"
+        # Sheet 2 parses cleanly and sanitizes formula-like query text
+        s2_root = ET.fromstring(zf.read("xl/worksheets/sheet2.xml"))
+        s2_texts = [t.text or "" for t in s2_root.findall(".//s:is/s:t", ss_ns)]
+        assert "'=Edge case query" in s2_texts
+
+        # LOW-01: clean unprefixed OOXML root elements (no ns0: prefixes)
+        ct_raw = zf.read("[Content_Types].xml").decode("utf-8")
+        wb_raw = zf.read("xl/workbook.xml").decode("utf-8")
+        rels_raw = zf.read("_rels/.rels").decode("utf-8")
+        assert "<Types " in ct_raw and "ns0:" not in ct_raw
+        assert "<workbook " in wb_raw and "ns0:" not in wb_raw
+        assert "<Relationships " in rels_raw and "ns0:" not in rels_raw
+
+
+def test_comparative_arms_xlsx_and_all_four_starter_prompts(demo_server) -> None:
+    """CRITICAL-01 & HIGH-02: comparison_arms.label in .xlsx and all 4 demo starter prompts."""
+    base_url, _, _, _ = demo_server
+
+    # CRITICAL-01: Comparative turn with non-empty comparison_arms exports .xlsx cleanly
+    st_sc, _, raw_sc = _http_call(
+        base_url,
+        "/api/sessions/sess-arms-xlsx/turns",
+        method="POST",
+        body={
+            "user_query": (
+                "Compare HbA1c between metformin and rare sulfonylurea subgroup (small-cell check)."
+            )
+        },
+    )
+    assert st_sc == 200
+    sc_payload = json.loads(raw_sc)
+    assert [
+        a["label"] for a in sc_payload["c9"]["telemetry"]["cohort_state"]["comparison_arms"]
+    ] == [
+        "metformin",
+        "sulfonylurea subgroup",
+    ]
+    x_st, _, x_bytes = _http_call(
+        base_url, f"/api/sessions/sess-arms-xlsx/turns/{sc_payload['turn_seq']}/export.xlsx"
+    )
+    assert x_st == 200
+    with zipfile.ZipFile(io.BytesIO(x_bytes), "r") as zf:
+        s2_text = zf.read("xl/worksheets/sheet2.xml").decode("utf-8")
+        assert "metformin, sulfonylurea subgroup" in s2_text
+
+    # HIGH-02: All 4 starter prompts return distinct clinical turns and export .xlsx cleanly
+    st_h, _, raw_h = _http_call(base_url, "/api/health")
+    assert st_h == 200
+    starters = json.loads(raw_h)["starter_prompts"]
+    assert len(starters) == 4
+
+    responses = []
+    for idx, sp in enumerate(starters, start=1):
+        sid = f"sess-starter-{idx}"
+        st, _, raw = _http_call(
+            base_url,
+            f"/api/sessions/{sid}/turns",
+            method="POST",
+            body={"user_query": sp["query"]},
+        )
+        assert st == 200
+        payload = json.loads(raw)
+        responses.append(payload)
+
+        sx, _, xb = _http_call(
+            base_url, f"/api/sessions/{sid}/turns/{payload['turn_seq']}/export.xlsx"
+        )
+        assert sx == 200
+        with zipfile.ZipFile(io.BytesIO(xb), "r") as zf:
+            assert "xl/worksheets/sheet1.xml" in zf.namelist()
+            assert "xl/worksheets/sheet2.xml" in zf.namelist()
+
+    # Starter #1: Type 2 Diabetes KPI
+    assert responses[0]["c9"]["visual"]["render_mode"] == "KPI_CARD"
+    # Starter #2: Essential Hypertension by Gender -> BAR chart (not T3 retry KPI)
+    assert responses[1]["c9"]["visual"]["render_mode"] == "PLOTLY_CHART"
+    assert responses[1]["c9"]["visual"]["chart_spec"]["chart_type"] == "BAR"
+    assert "Hypertension" in responses[1]["c9"]["visual"]["chart_spec"]["title"]
+    # Starter #3: Monthly Trends -> LINE chart
+    assert responses[2]["c9"]["visual"]["render_mode"] == "PLOTLY_CHART"
+    assert responses[2]["c9"]["visual"]["chart_spec"]["chart_type"] == "LINE"
+    # Starter #4: Metformin vs Lisinopril -> 2 comparison arms + C7 stats + BOX chart
+    s4 = responses[3]
+    assert s4["c9"]["visual"]["render_mode"] == "PLOTLY_CHART"
+    assert s4["c9"]["visual"]["chart_spec"]["chart_type"] == "BOX"
+    assert [a["label"] for a in s4["c9"]["telemetry"]["cohort_state"]["comparison_arms"]] == [
+        "Metformin",
+        "Lisinopril",
+    ]
+    assert len(s4["c9"]["structured_evidence"]["statistical_results"]) == 1
+
+
+def test_pghost_pgport_propagation_and_bracketed_caveat_ordering() -> None:
+    """MEDIUM-02 & LOW-02: Live mode enforces 127.0.0.1:5432 & bracketed caveats stay visible."""
+    default_cfg = build_live_orchestrator_config({})
+    assert default_cfg.db.host == "127.0.0.1"
+    assert default_cfg.db.port == 5432
+
+    for valid_env in (
+        {"PGHOST": "127.0.0.1", "PGPORT": "5432"},
+        {"PGHOST": "localhost", "PGPORT": "5432"},
+    ):
+        cfg = build_live_orchestrator_config(valid_env)
+        assert cfg.db.host == "127.0.0.1"
+        assert cfg.db.port == 5432
+
+    for bad_env in (
+        {"PGHOST": "pg18.custom.local"},
+        {"PGHOST": "10.0.0.5", "PGPORT": "5432"},
+        {"PGPORT": "5433"},
+        {"PGPORT": "notaport"},
+        {"PGPORT": "0"},
+        {"PGPORT": "70000"},
+        {"PGPORT": "05432"},
+    ):
+        with pytest.raises(ValueError, match=r"127\.0\.0\.1:5432"):
+            build_live_orchestrator_config(bad_env)
+
+    # LOW-02: Unknown [custom_check] banner containing guardrail words is NOT skipped
+    rcpt = _success_receipt(
+        receipt_id="rcpt-cav",
+        sql_text="SELECT 1;",
+        tables=("analytics_mart.mart_patient_summary",),
+        row_count=1,
+    )
+    env = TriModalResponseEnvelope(
+        response_id="resp-cav",
+        session_id="s-cav",
+        turn_index=0,
+        status=ResponseStatus.SUCCESS_WITH_CAVEATS,
+        narrative=NarrativeBlock(
+            summary_markdown="Summary",
+            caveat_banners=(
+                "Small-cell privacy guardrail active (n < 10): "
+                "inferential p-values are suppressed.",
+                "[custom_small_cell_dq] Small-cell privacy guardrail active on source staging.",
+            ),
+            numerical_auditor_passed=True,
+        ),
+        structured_evidence=StructuredEvidenceBlock(
+            statistical_results=(
+                StatisticalComputeResult(
+                    compute_id="stat-1",
+                    query_hash=rcpt.query_hash,
+                    test_family=StatTestFamily.MANN_WHITNEY_U,
+                    parametric_assumption_rationale="Non-parametric test.",
+                    group_summaries=(
+                        GroupSummaryStats(group_label="A", n=5, median=1.0, iqr=0.2),
+                        GroupSummaryStats(group_label="B", n=25, median=2.0, iqr=0.3),
+                    ),
+                    guardrails=(StatGuardrail.SMALL_CELL_BLOCKED,),
+                ),
+            )
+        ),
+        visual=VisualBlock(render_mode=VisualRenderMode.EMPTY_STATE, alt_text="Empty"),
+        telemetry=GlassBoxTelemetryBlock(
+            trace_id="t-cav",
+            total_latency_ms=10.0,
+            prompt_tokens=0,
+            completion_tokens=0,
+            cohort_state=SessionCohortState(
+                session_id="s-cav",
+                state_version=1,
+                parent_version=None,
+                base_population=BasePopulationSpec(
+                    observation_period_rule="Active",
+                    date_bounds=DateWindow(),
+                    demographics=DemographicBounds(),
+                ),
+                turn_diff_summary="init",
+            ),
+            sql_receipts=(rcpt,),
+        ),
+    )
+    presented = build_presented_caveats(env)
+    assert any(c.kind == "guardrail" and c.raw_id == "SMALL_CELL_BLOCKED" for c in presented)
+    assert any(
+        c.kind == "dq_caveat"
+        and c.raw_id == "custom_small_cell_dq"
+        and c.inspect_target == "tier3_dq"
+        for c in presented
+    )

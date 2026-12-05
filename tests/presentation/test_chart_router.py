@@ -421,3 +421,54 @@ def test_measurement_summary_prefers_mean_or_median_and_collapses_constant_categ
     assert dec_collapsed.x_field == "age_band"
     assert dec_collapsed.series_field is None
     assert dec_collapsed.orientation == "v"
+
+
+def test_pr2_cohort_line_list_and_chart_guidance_routing() -> None:
+    """PR #2: COHORT_LINE_LIST forces TABLE_ONLY and KPI chart_guidance never draws 1-bar."""
+    ll_prof = profile_tabular_result(
+        query_hash=DUMMY_HASH,
+        column_names=("person_id", "age_years", "age_band", "gender_name"),
+        rows=((1, 55, "50-64", "FEMALE"), (2, 62, "50-64", "MALE")),
+    )
+    dec_ll = route_visual(
+        ll_prof,
+        _req().model_copy(update={})
+        if False
+        else PresentationRequest(
+            response_id="resp-ll-route",
+            trace_id="trace-ll-route",
+            session_id="sess-ll",
+            turn_index=0,
+            user_query="Give me a spreadsheet for chart review",
+            status=ResponseStatus.SUCCESS,
+            cohort_state=make_c5(),
+            sql_receipts=(make_c6(),),
+            plan_mode_hint="COHORT_LINE_LIST",
+        ),
+    )
+    assert dec_ll.render_mode == VisualRenderMode.TABLE_ONLY
+    assert dec_ll.chart_type is None
+
+    kpi_prof = profile_tabular_result(
+        query_hash=DUMMY_HASH,
+        column_names=("patient_count", "cohort_pct"),
+        rows=((819, 6.94),),
+    )
+    dec_kpi = route_visual(
+        kpi_prof,
+        PresentationRequest(
+            response_id="resp-kpi-cg",
+            trace_id="trace-kpi-cg",
+            session_id="sess-cg",
+            turn_index=1,
+            user_query="Make a chart of this",
+            status=ResponseStatus.SUCCESS,
+            cohort_state=make_c5(),
+            sql_receipts=(make_c6(),),
+            plan_mode_hint="COHORT_PREVALENCE",
+            readonly_action_kind="chart_guidance",
+        ),
+    )
+    assert dec_kpi.render_mode == VisualRenderMode.KPI_CARD
+    assert dec_kpi.chart_type is None
+    assert dec_kpi.caveat_messages

@@ -1,6 +1,10 @@
 """Milestone M5B: Tri-Modal Presentation & Grounding Engine (zero pandas/plotly/DB)."""
 
-from engine.presentation.assembler import assemble_trimodal_response
+from engine.presentation.assembler import (
+    LINE_LIST_GOVERNANCE_BANNER,
+    LINE_LIST_SMALL_COHORT_BANNER,
+    assemble_trimodal_response,
+)
 from engine.presentation.chart_router import describe_column, route_visual
 from engine.presentation.hygiene_validator import validate_plotly_hygiene
 from engine.presentation.llm import (
@@ -50,6 +54,8 @@ __all__ = [
     "BASE_PLOTLY_CONFIG",
     "CONTINUOUS_COLORSCALES",
     "FALLBACK_AUDIT_CAVEAT",
+    "LINE_LIST_GOVERNANCE_BANNER",
+    "LINE_LIST_SMALL_COHORT_BANNER",
     "OKABE_ITO_PALETTE",
     "OKABE_ITO_RGBA_FILL",
     "ORDINAL_AGE_BAND_ORDER",

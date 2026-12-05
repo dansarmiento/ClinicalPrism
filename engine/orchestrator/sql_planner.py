@@ -66,6 +66,52 @@ _MART_DOMAIN_TARGETS: dict[OMOPDomain, tuple[str, str, str]] = {
     ),
 }
 
+# (table_name, pk_col, concept_id_col, concept_name_col, date_col)
+_MART_LINE_LIST_TARGETS: dict[OMOPDomain, tuple[str, str, str, str, str]] = {
+    OMOPDomain.CONDITION: (
+        "analytics_mart.mart_conditions",
+        "condition_occurrence_id",
+        "condition_concept_id",
+        "condition_name",
+        "condition_start_date",
+    ),
+    OMOPDomain.DRUG: (
+        "analytics_mart.mart_drug_exposures",
+        "drug_exposure_id",
+        "drug_concept_id",
+        "drug_name",
+        "drug_exposure_start_date",
+    ),
+    OMOPDomain.MEASUREMENT: (
+        "analytics_mart.mart_measurements",
+        "measurement_id",
+        "measurement_concept_id",
+        "measurement_name",
+        "measurement_date",
+    ),
+    OMOPDomain.PROCEDURE: (
+        "analytics_mart.mart_procedures",
+        "procedure_occurrence_id",
+        "procedure_concept_id",
+        "procedure_name",
+        "procedure_date",
+    ),
+    OMOPDomain.OBSERVATION: (
+        "analytics_mart.mart_observations",
+        "observation_id",
+        "observation_concept_id",
+        "observation_name",
+        "observation_date",
+    ),
+    OMOPDomain.VISIT: (
+        "analytics_mart.mart_encounters",
+        "visit_occurrence_id",
+        "visit_concept_id",
+        "visit_name",
+        "visit_start_date",
+    ),
+}
+
 _OMOP_CDM_DOMAIN_TARGETS: dict[OMOPDomain, tuple[str, str, str]] = {
     OMOPDomain.CONDITION: (
         "omop_cdm.condition_occurrence",
@@ -239,7 +285,10 @@ def build_query_plan(
         )
     )
 
-    if _PATHWAY_RE.search(user_query):
+    if routing.operation == ConversationalOperation.LINE_LIST:
+        plan_mode = PlanMode.COHORT_LINE_LIST
+        enforced_limit = config.tier1_row_limit
+    elif _PATHWAY_RE.search(user_query):
         plan_mode = PlanMode.TREATMENT_PATHWAY_EXTRACT
     elif _SURVIVAL_RE.search(user_query):
         plan_mode = PlanMode.SURVIVAL_EXTRACT
@@ -247,6 +296,12 @@ def build_query_plan(
         plan_mode = PlanMode.CATEGORICAL_CONTINGENCY_EXTRACT
     elif _TIME_SERIES_TIER2_RE.search(user_query):
         plan_mode = PlanMode.TEMPORAL_TREND
+    elif (
+        routing.operation == ConversationalOperation.ADD_BREAKDOWN
+        and routing.requested_granularity is None
+        and routing.breakdown_dimensions
+    ):
+        plan_mode = PlanMode.DEMOGRAPHIC_BREAKDOWN
     elif cohort_state.comparison_arms:
         plan_mode = PlanMode.COMPARE_ARMS_EXTRACT
     elif routing.analytical_tier == AnalyticalTier.TIER_2_INFERENTIAL:
@@ -307,6 +362,27 @@ def build_query_plan(
         and "analytics_mart.mart_clinical_eras" not in target_tables
     ):
         target_tables.append("analytics_mart.mart_clinical_eras")
+    if plan_mode == PlanMode.COHORT_LINE_LIST:
+        pat_tbl = (
+            "omop_cdm.person"
+            if schema_arm == SchemaTargetArm.ARM_A_RAW_OMOP_CDM
+            else "analytics_mart.mart_patient_summary"
+        )
+        if pat_tbl not in target_tables:
+            target_tables.append(pat_tbl)
+    if plan_mode == PlanMode.DEMOGRAPHIC_BREAKDOWN and "care_site" in routing.breakdown_dimensions:
+        enc_tbl = (
+            "omop_cdm.visit_occurrence"
+            if schema_arm == SchemaTargetArm.ARM_A_RAW_OMOP_CDM
+            else "analytics_mart.mart_encounters"
+        )
+        if enc_tbl not in target_tables:
+            target_tables.append(enc_tbl)
+        if (
+            schema_arm == SchemaTargetArm.ARM_A_RAW_OMOP_CDM
+            and "omop_cdm.care_site" not in target_tables
+        ):
+            target_tables.append("omop_cdm.care_site")
     if not target_tables:
         fallback_tbl = (
             "omop_cdm.person"
@@ -348,6 +424,10 @@ def build_query_plan(
         notes.append(f"unit_locked={cohort_state.active_unit_concept_id}")
     if complement_indices:
         notes.append(f"complement_arms={list(complement_indices)}")
+    if plan_mode == PlanMode.COHORT_LINE_LIST:
+        notes.append("line_list_grain=1_row_per_patient")
+    if plan_mode == PlanMode.DEMOGRAPHIC_BREAKDOWN and "care_site" in routing.breakdown_dimensions:
+        notes.append("clinic_attribution=1_primary_care_site_per_patient")
 
     return AnalyticalQueryPlan(
         plan_mode=plan_mode,
@@ -369,6 +449,7 @@ def _compile_concept_set_cte(
     cs: ConceptSetContract,
     *,
     procedure_depth_limit: int,
+    materialize: bool = False,
 ) -> str:
     included = [c for c in cs.concepts if not c.is_excluded]
     if not included:
@@ -376,10 +457,11 @@ def _compile_concept_set_cte(
     included_ids = ", ".join(str(c.concept_id) for c in included)
     uses_descendants = any(c.include_descendants for c in included)
     is_procedure = any(c.domain_id == OMOPDomain.PROCEDURE for c in included)
+    mat_suffix = " AS MATERIALIZED" if materialize else " AS"
 
     if uses_descendants:
         lines = [
-            f"{cte_name} AS (",
+            f"{cte_name}{mat_suffix} (",
             "    SELECT DISTINCT ca.descendant_concept_id AS concept_id",
             "    FROM vocab.concept_ancestor AS ca",
             f"    WHERE ca.ancestor_concept_id IN ({included_ids})",
@@ -394,7 +476,7 @@ def _compile_concept_set_cte(
         return "\n".join(lines)
 
     lines = [
-        f"{cte_name} AS (",
+        f"{cte_name}{mat_suffix} (",
         "    SELECT c.concept_id",
         "    FROM vocab.concept AS c",
         f"    WHERE c.concept_id IN ({included_ids})",
@@ -450,7 +532,7 @@ def _build_date_where_clauses(
     return clauses
 
 
-def _compile_person_base_and_criteria_ctes(
+def _compile_person_base_with_map(
     *,
     cohort_state: SessionCohortState,
     c4_by_id: dict[str, ConceptSetContract],
@@ -458,8 +540,12 @@ def _compile_person_base_and_criteria_ctes(
     procedure_depth_limit: int,
     apply_date_to_first_only_when_mixed: bool = False,
     skip_date_on_condition_criteria: bool = False,
-) -> tuple[list[str], str]:
-    """Build concept-set CTEs + eligible_persons CTE and return (ctes, eligible_cte_name)."""
+    materialize_eligible: bool = False,
+    materialize_cs: bool = False,
+    skip_first_inclusion: bool = False,
+    extra_eligible_join_cte: str | None = None,
+) -> tuple[list[str], str, dict[str, str]]:
+    """Build concept-set CTEs + eligible_persons CTE and return (ctes, eligible_cte, cs_map)."""
     targets = _domain_targets(schema_arm)
     ctes: list[str] = []
     cs_cte_map: dict[str, str] = {}
@@ -469,7 +555,14 @@ def _compile_person_base_and_criteria_ctes(
             return cs_cte_map[cid]
         cs = c4_by_id[cid]
         name = f"{prefix}_{len(cs_cte_map) + 1}"
-        ctes.append(_compile_concept_set_cte(name, cs, procedure_depth_limit=procedure_depth_limit))
+        ctes.append(
+            _compile_concept_set_cte(
+                name,
+                cs,
+                procedure_depth_limit=procedure_depth_limit,
+                materialize=materialize_cs,
+            )
+        )
         cs_cte_map[cid] = name
         return name
 
@@ -480,6 +573,8 @@ def _compile_person_base_and_criteria_ctes(
         else None
     )
     for idx, crit in enumerate(cohort_state.inclusion_criteria, start=1):
+        if skip_first_inclusion and idx == 1:
+            continue
         cs = c4_by_id[crit.concept_set_id]
         cs_cte = _ensure_cs_cte(crit.concept_set_id, "cs")
         dom = _primary_domain_for_c4(cs)
@@ -577,6 +672,11 @@ def _compile_person_base_and_criteria_ctes(
         join_lines.append(
             f"    LEFT JOIN omop_cdm.death AS d_age ON d_age.person_id = {base_alias}.person_id"
         )
+    if extra_eligible_join_cte is not None:
+        join_lines.append(
+            f"    JOIN {extra_eligible_join_cte} AS qe_inc "
+            f"ON qe_inc.person_id = {base_alias}.person_id"
+        )
     join_lines.extend(
         f"    JOIN {inc_name} ON {inc_name}.person_id = {base_alias}.person_id"
         for inc_name in inc_ctes
@@ -589,18 +689,42 @@ def _compile_person_base_and_criteria_ctes(
 
     where_sql = f"\n    WHERE {' AND '.join(dem_clauses)}" if dem_clauses else ""
     joins_sql = ("\n" + "\n".join(join_lines)) if join_lines else ""
+    elig_hdr = (
+        "eligible_persons AS MATERIALIZED (" if materialize_eligible else "eligible_persons AS ("
+    )
 
     ctes.append(
         "\n".join(
             [
-                "eligible_persons AS (",
+                elig_hdr,
                 f"    SELECT {base_alias}.person_id",
                 f"    FROM {base_tbl} AS {base_alias}{joins_sql}{where_sql}",
                 ")",
             ]
         )
     )
-    return ctes, "eligible_persons"
+    return ctes, "eligible_persons", cs_cte_map
+
+
+def _compile_person_base_and_criteria_ctes(
+    *,
+    cohort_state: SessionCohortState,
+    c4_by_id: dict[str, ConceptSetContract],
+    schema_arm: SchemaTargetArm,
+    procedure_depth_limit: int,
+    apply_date_to_first_only_when_mixed: bool = False,
+    skip_date_on_condition_criteria: bool = False,
+) -> tuple[list[str], str]:
+    """Build concept-set CTEs + eligible_persons CTE and return (ctes, eligible_cte_name)."""
+    ctes, elig_cte, _ = _compile_person_base_with_map(
+        cohort_state=cohort_state,
+        c4_by_id=c4_by_id,
+        schema_arm=schema_arm,
+        procedure_depth_limit=procedure_depth_limit,
+        apply_date_to_first_only_when_mixed=apply_date_to_first_only_when_mixed,
+        skip_date_on_condition_criteria=skip_date_on_condition_criteria,
+    )
+    return ctes, elig_cte
 
 
 def _append_cohort_index_cte(
@@ -872,6 +996,607 @@ def _append_disjoint_arm_ctes(
     ctes.append("arm_assignments AS (\n" + "\n    UNION ALL\n".join(arm_unions) + "\n)")
 
 
+def _qualifying_event_where_clauses(
+    *,
+    cohort_state: SessionCohortState,
+    dom: OMOPDomain,
+    dt_col: str,
+    active_unit_concept_id: int | None,
+    require_visit_id: bool = False,
+) -> list[str]:
+    clauses: list[str] = []
+    if require_visit_id:
+        clauses.append("ev.visit_occurrence_id IS NOT NULL")
+    if dom == OMOPDomain.MEASUREMENT and active_unit_concept_id is not None:
+        clauses.append(f"ev.unit_concept_id = {active_unit_concept_id}")
+    clauses.extend(_build_date_where_clauses(cohort_state, date_col_expr=f"ev.{dt_col}"))
+    return clauses
+
+
+def _compile_cohort_line_list_sql(
+    *,
+    query_plan: AnalyticalQueryPlan,
+    cohort_state: SessionCohortState,
+    c4_by_id: dict[str, ConceptSetContract],
+    outcome_concept_set: ConceptSetContract | None,
+    schema_arm: SchemaTargetArm,
+) -> str:
+    """Compile deterministic 1-row-per-patient COHORT_LINE_LIST SQL with LIMIT + 1 detection."""
+    line_limit = query_plan.enforced_row_limit + 1
+    targets = _domain_targets(schema_arm)
+    has_arms = bool(cohort_state.comparison_arms)
+
+    is_outcome_primary = False
+    primary_cs: ConceptSetContract | None = None
+    if outcome_concept_set is not None and (
+        _primary_domain_for_c4(outcome_concept_set) == OMOPDomain.MEASUREMENT
+        or (has_arms and not cohort_state.inclusion_criteria)
+    ):
+        primary_cs = outcome_concept_set
+        is_outcome_primary = True
+    elif cohort_state.inclusion_criteria:
+        primary_cs = c4_by_id[cohort_state.inclusion_criteria[0].concept_set_id]
+
+    if schema_arm == SchemaTargetArm.ARM_A_RAW_OMOP_CDM:
+        ctes, eligible_cte, _ = _compile_person_base_with_map(
+            cohort_state=cohort_state,
+            c4_by_id=c4_by_id,
+            schema_arm=schema_arm,
+            procedure_depth_limit=query_plan.procedure_depth_limit,
+            apply_date_to_first_only_when_mixed=True,
+        )
+        if has_arms:
+            _append_disjoint_arm_ctes(
+                ctes,
+                eligible_cte=eligible_cte,
+                query_plan=query_plan,
+                cohort_state=cohort_state,
+                c4_by_id=c4_by_id,
+                targets=targets,
+                include_index_date=False,
+            )
+            body = f"""
+SELECT
+    p.person_id,
+    aa.arm_label,
+    {_omop_age_years_expr("p", "d")} AS age_years,
+    gc.concept_name AS gender_name
+FROM arm_assignments AS aa
+JOIN omop_cdm.person AS p ON p.person_id = aa.person_id
+LEFT JOIN omop_cdm.death AS d ON d.person_id = p.person_id
+JOIN vocab.concept AS gc ON gc.concept_id = p.gender_concept_id
+ORDER BY aa.arm_label ASC, p.person_id ASC
+LIMIT {line_limit}
+""".strip()
+        else:
+            body = f"""
+SELECT
+    p.person_id,
+    {_omop_age_years_expr("p", "d")} AS age_years,
+    gc.concept_name AS gender_name
+FROM {eligible_cte} AS ep
+JOIN omop_cdm.person AS p ON p.person_id = ep.person_id
+LEFT JOIN omop_cdm.death AS d ON d.person_id = p.person_id
+JOIN vocab.concept AS gc ON gc.concept_id = p.gender_concept_id
+ORDER BY p.person_id ASC
+LIMIT {line_limit}
+""".strip()
+        return "WITH " + ",\n".join(ctes) + "\n" + body
+
+    # ARM_B_ANALYTICS_MART
+    if has_arms:
+        ctes, eligible_cte, cs_cte_map = _compile_person_base_with_map(
+            cohort_state=cohort_state,
+            c4_by_id=c4_by_id,
+            schema_arm=schema_arm,
+            procedure_depth_limit=query_plan.procedure_depth_limit,
+            apply_date_to_first_only_when_mixed=True,
+        )
+        _append_disjoint_arm_ctes(
+            ctes,
+            eligible_cte=eligible_cte,
+            query_plan=query_plan,
+            cohort_state=cohort_state,
+            c4_by_id=c4_by_id,
+            targets=targets,
+            include_index_date=False,
+        )
+        if primary_cs is None:
+            body = f"""
+SELECT
+    mps.person_id,
+    aa.arm_label,
+    mps.age_years,
+    mps.age_band,
+    mps.gender_name,
+    mps.race_name,
+    mps.is_deceased
+FROM arm_assignments AS aa
+JOIN analytics_mart.mart_patient_summary AS mps ON mps.person_id = aa.person_id
+ORDER BY aa.arm_label ASC, mps.person_id ASC
+LIMIT {line_limit}
+""".strip()
+            return "WITH " + ",\n".join(ctes) + "\n" + body
+
+        dom = _primary_domain_for_c4(primary_cs)
+        tbl, pk_col, cid_col, name_col, dt_col = _MART_LINE_LIST_TARGETS[dom]
+        cs_cte = cs_cte_map.get(primary_cs.concept_set_id)
+        if cs_cte is None:
+            cs_cte = "line_list_cs"
+            ctes.append(
+                _compile_concept_set_cte(
+                    cs_cte,
+                    primary_cs,
+                    procedure_depth_limit=query_plan.procedure_depth_limit,
+                    materialize=True,
+                )
+            )
+        order_dir = "DESC" if dom == OMOPDomain.MEASUREMENT else "ASC"
+        unit_id = (
+            query_plan.active_unit_concept_id
+            if query_plan.active_unit_concept_id is not None
+            else primary_cs.dominant_unit_concept_id
+        )
+        where_clauses = _qualifying_event_where_clauses(
+            cohort_state=cohort_state,
+            dom=dom,
+            dt_col=dt_col,
+            active_unit_concept_id=unit_id,
+        )
+        where_sql = f"\n    WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        meas_inner = (
+            ",\n        ev.value_as_number,\n        ev.unit_concept_id,\n        ev.unit_name"
+            if dom == OMOPDomain.MEASUREMENT
+            else ""
+        )
+        meas_outer = (
+            ",\n    qe.value_as_number,\n    qe.unit_concept_id,\n    qe.unit_name"
+            if dom == OMOPDomain.MEASUREMENT
+            else ""
+        )
+        ctes.append(
+            f"""qualifying_event AS (
+    SELECT DISTINCT ON (aa.person_id)
+        aa.person_id,
+        ev.{cid_col} AS qualifying_concept_id,
+        ev.{name_col} AS qualifying_concept_name,
+        ev.{dt_col} AS qualifying_date{meas_inner}
+    FROM arm_assignments AS aa
+    JOIN {tbl} AS ev ON ev.person_id = aa.person_id
+    JOIN {cs_cte} AS cs ON cs.concept_id = ev.{cid_col}{where_sql}
+    ORDER BY aa.person_id, ev.{dt_col} {order_dir}, ev.{pk_col} {order_dir}
+)"""
+        )
+        qe_join_kw = "LEFT JOIN" if is_outcome_primary else "JOIN"
+        body = f"""
+SELECT
+    mps.person_id,
+    aa.arm_label,
+    mps.age_years,
+    mps.age_band,
+    mps.gender_name,
+    mps.race_name,
+    mps.is_deceased,
+    qe.qualifying_concept_id,
+    qe.qualifying_concept_name,
+    qe.qualifying_date{meas_outer}
+FROM arm_assignments AS aa
+JOIN analytics_mart.mart_patient_summary AS mps ON mps.person_id = aa.person_id
+{qe_join_kw} qualifying_event AS qe ON qe.person_id = aa.person_id
+ORDER BY aa.arm_label ASC, mps.person_id ASC
+LIMIT {line_limit}
+""".strip()
+        return "WITH " + ",\n".join(ctes) + "\n" + body
+
+    # Single-cohort COHORT_LINE_LIST (ARM_B_ANALYTICS_MART)
+    if primary_cs is None:
+        ctes, eligible_cte, _ = _compile_person_base_with_map(
+            cohort_state=cohort_state,
+            c4_by_id=c4_by_id,
+            schema_arm=schema_arm,
+            procedure_depth_limit=query_plan.procedure_depth_limit,
+            apply_date_to_first_only_when_mixed=True,
+        )
+        body = f"""
+SELECT
+    mps.person_id,
+    mps.age_years,
+    mps.age_band,
+    mps.gender_name,
+    mps.race_name,
+    mps.is_deceased
+FROM {eligible_cte} AS ep
+JOIN analytics_mart.mart_patient_summary AS mps ON mps.person_id = ep.person_id
+ORDER BY mps.person_id ASC
+LIMIT {line_limit}
+""".strip()
+        return "WITH " + ",\n".join(ctes) + "\n" + body
+
+    dom = _primary_domain_for_c4(primary_cs)
+    tbl, pk_col, cid_col, name_col, dt_col = _MART_LINE_LIST_TARGETS[dom]
+    order_dir = "DESC" if dom == OMOPDomain.MEASUREMENT else "ASC"
+    unit_id = (
+        query_plan.active_unit_concept_id
+        if query_plan.active_unit_concept_id is not None
+        else primary_cs.dominant_unit_concept_id
+    )
+    where_clauses = _qualifying_event_where_clauses(
+        cohort_state=cohort_state,
+        dom=dom,
+        dt_col=dt_col,
+        active_unit_concept_id=unit_id,
+    )
+    where_sql = f"\n    WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+    meas_inner = (
+        ",\n        ev.value_as_number,\n        ev.unit_concept_id,\n        ev.unit_name"
+        if dom == OMOPDomain.MEASUREMENT
+        else ""
+    )
+    meas_outer = (
+        ",\n    qe.value_as_number,\n    qe.unit_concept_id,\n    qe.unit_name"
+        if dom == OMOPDomain.MEASUREMENT
+        else ""
+    )
+
+    can_single_pass = (
+        not is_outcome_primary
+        and bool(cohort_state.inclusion_criteria)
+        and cohort_state.inclusion_criteria[0].min_occurrences == 1
+    )
+    if can_single_pass:
+        pre_ctes = [
+            _compile_concept_set_cte(
+                "line_list_cs",
+                primary_cs,
+                procedure_depth_limit=query_plan.procedure_depth_limit,
+                materialize=True,
+            ),
+            f"""qualifying_event AS MATERIALIZED (
+    SELECT DISTINCT ON (ev.person_id)
+        ev.person_id,
+        ev.{cid_col} AS qualifying_concept_id,
+        ev.{name_col} AS qualifying_concept_name,
+        ev.{dt_col} AS qualifying_date{meas_inner}
+    FROM {tbl} AS ev
+    JOIN line_list_cs AS cs ON cs.concept_id = ev.{cid_col}{where_sql}
+    ORDER BY ev.person_id, ev.{dt_col} {order_dir}, ev.{pk_col} {order_dir}
+)""",
+        ]
+        rest_ctes, eligible_cte, _ = _compile_person_base_with_map(
+            cohort_state=cohort_state,
+            c4_by_id=c4_by_id,
+            schema_arm=schema_arm,
+            procedure_depth_limit=query_plan.procedure_depth_limit,
+            apply_date_to_first_only_when_mixed=True,
+            skip_first_inclusion=True,
+            extra_eligible_join_cte="qualifying_event",
+        )
+        ctes = [*pre_ctes, *rest_ctes]
+    else:
+        ctes, eligible_cte, cs_cte_map = _compile_person_base_with_map(
+            cohort_state=cohort_state,
+            c4_by_id=c4_by_id,
+            schema_arm=schema_arm,
+            procedure_depth_limit=query_plan.procedure_depth_limit,
+            apply_date_to_first_only_when_mixed=True,
+        )
+        cs_cte = cs_cte_map.get(primary_cs.concept_set_id)
+        if cs_cte is None:
+            cs_cte = "line_list_cs"
+            ctes.append(
+                _compile_concept_set_cte(
+                    cs_cte,
+                    primary_cs,
+                    procedure_depth_limit=query_plan.procedure_depth_limit,
+                    materialize=True,
+                )
+            )
+        ctes.append(
+            f"""qualifying_event AS (
+    SELECT DISTINCT ON (ep.person_id)
+        ep.person_id,
+        ev.{cid_col} AS qualifying_concept_id,
+        ev.{name_col} AS qualifying_concept_name,
+        ev.{dt_col} AS qualifying_date{meas_inner}
+    FROM {eligible_cte} AS ep
+    JOIN {tbl} AS ev ON ev.person_id = ep.person_id
+    JOIN {cs_cte} AS cs ON cs.concept_id = ev.{cid_col}{where_sql}
+    ORDER BY ep.person_id, ev.{dt_col} {order_dir}, ev.{pk_col} {order_dir}
+)"""
+        )
+
+    qe_join_kw = "LEFT JOIN" if is_outcome_primary else "JOIN"
+    body = f"""
+SELECT
+    mps.person_id,
+    mps.age_years,
+    mps.age_band,
+    mps.gender_name,
+    mps.race_name,
+    mps.is_deceased,
+    qe.qualifying_concept_id,
+    qe.qualifying_concept_name,
+    qe.qualifying_date{meas_outer}
+FROM {eligible_cte} AS ep
+JOIN analytics_mart.mart_patient_summary AS mps ON mps.person_id = ep.person_id
+{qe_join_kw} qualifying_event AS qe ON qe.person_id = ep.person_id
+ORDER BY mps.person_id ASC
+LIMIT {line_limit}
+""".strip()
+    return "WITH " + ",\n".join(ctes) + "\n" + body
+
+
+def _compile_clinic_breakdown_sql(
+    *,
+    query_plan: AnalyticalQueryPlan,
+    cohort_state: SessionCohortState,
+    c4_by_id: dict[str, ConceptSetContract],
+    dims: tuple[str, ...],
+    schema_arm: SchemaTargetArm,
+) -> str:
+    """Compile disjoint 1-primary-clinic-per-patient breakdown grouped by care_site_name."""
+    targets = _domain_targets(schema_arm)
+    primary_cs: ConceptSetContract | None = (
+        c4_by_id[cohort_state.inclusion_criteria[0].concept_set_id]
+        if cohort_state.inclusion_criteria
+        else None
+    )
+    primary_dom = _primary_domain_for_c4(primary_cs) if primary_cs is not None else None
+    can_single_pass_clinic = (
+        schema_arm == SchemaTargetArm.ARM_B_ANALYTICS_MART
+        and not cohort_state.comparison_arms
+        and primary_cs is not None
+        and primary_dom is not None
+        and primary_dom != OMOPDomain.VISIT
+        and bool(cohort_state.inclusion_criteria)
+        and cohort_state.inclusion_criteria[0].min_occurrences == 1
+    )
+
+    if can_single_pass_clinic:
+        assert primary_cs is not None and primary_dom is not None
+        tbl, pk_col, cid_col, _, dt_col = _MART_LINE_LIST_TARGETS[primary_dom]
+        order_dir = "DESC" if primary_dom == OMOPDomain.MEASUREMENT else "ASC"
+        unit_id = (
+            query_plan.active_unit_concept_id
+            if query_plan.active_unit_concept_id is not None
+            else primary_cs.dominant_unit_concept_id
+        )
+        where_clauses = _qualifying_event_where_clauses(
+            cohort_state=cohort_state,
+            dom=primary_dom,
+            dt_col=dt_col,
+            active_unit_concept_id=unit_id,
+            require_visit_id=False,
+        )
+        where_sql = f"\n    WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        pre_ctes = [
+            _compile_concept_set_cte(
+                "clinic_primary_cs",
+                primary_cs,
+                procedure_depth_limit=query_plan.procedure_depth_limit,
+                materialize=True,
+            ),
+            f"""qualifying_event_visit AS MATERIALIZED (
+    SELECT DISTINCT ON (ev.person_id)
+        ev.person_id,
+        ev.visit_occurrence_id
+    FROM {tbl} AS ev
+    JOIN clinic_primary_cs AS cs ON cs.concept_id = ev.{cid_col}{where_sql}
+    ORDER BY ev.person_id, (ev.visit_occurrence_id IS NULL) ASC,
+             ev.{dt_col} {order_dir}, ev.{pk_col} {order_dir}
+)""",
+        ]
+        rest_ctes, scope_cte, _ = _compile_person_base_with_map(
+            cohort_state=cohort_state,
+            c4_by_id=c4_by_id,
+            schema_arm=schema_arm,
+            procedure_depth_limit=query_plan.procedure_depth_limit,
+            apply_date_to_first_only_when_mixed=True,
+            materialize_eligible=True,
+            skip_first_inclusion=True,
+            extra_eligible_join_cte="qualifying_event_visit",
+        )
+        ctes = [*pre_ctes, *rest_ctes]
+        ctes.append(
+            f"""latest_encounter_fallback AS (
+    SELECT DISTINCT ON (ep.person_id)
+        ep.person_id,
+        me.care_site_name
+    FROM {scope_cte} AS ep
+    JOIN qualifying_event_visit AS qev ON qev.person_id = ep.person_id
+    JOIN analytics_mart.mart_encounters AS me ON me.person_id = ep.person_id
+    WHERE qev.visit_occurrence_id IS NULL
+      AND me.care_site_name IS NOT NULL
+    ORDER BY ep.person_id, me.visit_start_date DESC, me.visit_occurrence_id DESC
+)"""
+        )
+        ctes.append(
+            f"""patient_primary_clinic AS (
+    SELECT
+        ep.person_id,
+        COALESCE(me_q.care_site_name, lef.care_site_name, 'Unknown Care Site') AS care_site_name
+    FROM {scope_cte} AS ep
+    LEFT JOIN qualifying_event_visit AS qev ON qev.person_id = ep.person_id
+    LEFT JOIN analytics_mart.mart_encounters AS me_q
+      ON me_q.visit_occurrence_id = qev.visit_occurrence_id
+    LEFT JOIN latest_encounter_fallback AS lef ON lef.person_id = ep.person_id
+)"""
+        )
+    else:
+        ctes, eligible_cte, cs_cte_map = _compile_person_base_with_map(
+            cohort_state=cohort_state,
+            c4_by_id=c4_by_id,
+            schema_arm=schema_arm,
+            procedure_depth_limit=query_plan.procedure_depth_limit,
+            apply_date_to_first_only_when_mixed=True,
+            materialize_eligible=True,
+        )
+        if cohort_state.comparison_arms:
+            _append_disjoint_arm_ctes(
+                ctes,
+                eligible_cte=eligible_cte,
+                query_plan=query_plan,
+                cohort_state=cohort_state,
+                c4_by_id=c4_by_id,
+                targets=targets,
+                include_index_date=False,
+            )
+            ctes.append(
+                """arm_eligible_persons AS MATERIALIZED (
+    SELECT DISTINCT aa.person_id
+    FROM arm_assignments AS aa
+)"""
+            )
+            scope_cte = "arm_eligible_persons"
+        else:
+            scope_cte = eligible_cte
+
+        if schema_arm == SchemaTargetArm.ARM_A_RAW_OMOP_CDM:
+            ctes.append(
+                f"""latest_encounter_clinic AS (
+    SELECT DISTINCT ON (ep.person_id)
+        ep.person_id,
+        cs_site.care_site_name
+    FROM {scope_cte} AS ep
+    JOIN omop_cdm.visit_occurrence AS vo ON vo.person_id = ep.person_id
+    JOIN omop_cdm.care_site AS cs_site ON cs_site.care_site_id = vo.care_site_id
+    WHERE cs_site.care_site_name IS NOT NULL
+    ORDER BY ep.person_id, vo.visit_start_date DESC, vo.visit_occurrence_id DESC
+)"""
+            )
+            body = f"""
+SELECT
+    COALESCE(lec.care_site_name, 'Unknown Care Site') AS care_site_name,
+    COUNT(DISTINCT ep.person_id) AS patient_count
+FROM {scope_cte} AS ep
+LEFT JOIN latest_encounter_clinic AS lec ON lec.person_id = ep.person_id
+GROUP BY COALESCE(lec.care_site_name, 'Unknown Care Site')
+ORDER BY patient_count DESC, care_site_name ASC
+LIMIT {query_plan.enforced_row_limit}
+""".strip()
+            return "WITH " + ",\n".join(ctes) + "\n" + body
+
+        if primary_cs is not None and primary_dom is not None and primary_dom != OMOPDomain.VISIT:
+            tbl, pk_col, cid_col, _, dt_col = _MART_LINE_LIST_TARGETS[primary_dom]
+            cs_cte = cs_cte_map.get(primary_cs.concept_set_id)
+            if cs_cte is None:
+                cs_cte = "clinic_primary_cs"
+                ctes.append(
+                    _compile_concept_set_cte(
+                        cs_cte,
+                        primary_cs,
+                        procedure_depth_limit=query_plan.procedure_depth_limit,
+                    )
+                )
+            order_dir = "DESC" if primary_dom == OMOPDomain.MEASUREMENT else "ASC"
+            unit_id = (
+                query_plan.active_unit_concept_id
+                if query_plan.active_unit_concept_id is not None
+                else primary_cs.dominant_unit_concept_id
+            )
+            where_clauses = _qualifying_event_where_clauses(
+                cohort_state=cohort_state,
+                dom=primary_dom,
+                dt_col=dt_col,
+                active_unit_concept_id=unit_id,
+                require_visit_id=True,
+            )
+            where_sql = "\n    WHERE " + "\n      AND ".join(where_clauses) if where_clauses else ""
+            ctes.append(
+                f"""qualifying_event_visit AS MATERIALIZED (
+    SELECT DISTINCT ON (ep.person_id)
+        ep.person_id,
+        ev.visit_occurrence_id
+    FROM {scope_cte} AS ep
+    JOIN {tbl} AS ev ON ev.person_id = ep.person_id
+    JOIN {cs_cte} AS cs ON cs.concept_id = ev.{cid_col}{where_sql}
+    ORDER BY ep.person_id, ev.{dt_col} {order_dir}, ev.{pk_col} {order_dir}
+)"""
+            )
+            ctes.append(
+                f"""missing_visit_persons AS MATERIALIZED (
+    SELECT ep.person_id
+    FROM {scope_cte} AS ep
+    LEFT JOIN qualifying_event_visit AS qev ON qev.person_id = ep.person_id
+    WHERE qev.person_id IS NULL
+)"""
+            )
+            ctes.append(
+                """latest_encounter_fallback AS (
+    SELECT DISTINCT ON (mvp.person_id)
+        mvp.person_id,
+        me.care_site_name
+    FROM missing_visit_persons AS mvp
+    JOIN analytics_mart.mart_encounters AS me ON me.person_id = mvp.person_id
+    WHERE me.care_site_name IS NOT NULL
+    ORDER BY mvp.person_id, me.visit_start_date DESC, me.visit_occurrence_id DESC
+)"""
+            )
+            ctes.append(
+                f"""patient_primary_clinic AS (
+    SELECT
+        ep.person_id,
+        COALESCE(me_q.care_site_name, lef.care_site_name, 'Unknown Care Site') AS care_site_name
+    FROM {scope_cte} AS ep
+    LEFT JOIN qualifying_event_visit AS qev ON qev.person_id = ep.person_id
+    LEFT JOIN analytics_mart.mart_encounters AS me_q
+      ON me_q.visit_occurrence_id = qev.visit_occurrence_id
+    LEFT JOIN latest_encounter_fallback AS lef ON lef.person_id = ep.person_id
+)"""
+            )
+        else:
+            ctes.append(
+                f"""latest_encounter_fallback AS (
+    SELECT DISTINCT ON (ep.person_id)
+        ep.person_id,
+        me.care_site_name
+    FROM {scope_cte} AS ep
+    JOIN analytics_mart.mart_encounters AS me ON me.person_id = ep.person_id
+    WHERE me.care_site_name IS NOT NULL
+    ORDER BY ep.person_id, me.visit_start_date DESC, me.visit_occurrence_id DESC
+)"""
+            )
+            ctes.append(
+                f"""patient_primary_clinic AS (
+    SELECT
+        ep.person_id,
+        COALESCE(lef.care_site_name, 'Unknown Care Site') AS care_site_name
+    FROM {scope_cte} AS ep
+    LEFT JOIN latest_encounter_fallback AS lef ON lef.person_id = ep.person_id
+)"""
+            )
+
+    select_cols: list[str] = ["ppc.care_site_name"]
+    group_cols: list[str] = ["ppc.care_site_name"]
+    needs_mps = any(d in dims for d in ("gender", "age_band", "race"))
+    if "gender" in dims:
+        select_cols.extend(["mps.gender_concept_id", "mps.gender_name"])
+        group_cols.extend(["mps.gender_concept_id", "mps.gender_name"])
+    if "age_band" in dims:
+        select_cols.append("mps.age_band")
+        group_cols.append("mps.age_band")
+    if "race" in dims:
+        select_cols.extend(["mps.race_concept_id", "mps.race_name"])
+        group_cols.extend(["mps.race_concept_id", "mps.race_name"])
+    mps_join = (
+        "\nJOIN analytics_mart.mart_patient_summary AS mps ON mps.person_id = ppc.person_id"
+        if needs_mps
+        else ""
+    )
+    sel_sql = ",\n    ".join(select_cols)
+    grp_sql = ", ".join(group_cols)
+    body = f"""
+SELECT
+    {sel_sql},
+    COUNT(DISTINCT ppc.person_id) AS patient_count
+FROM patient_primary_clinic AS ppc{mps_join}
+GROUP BY {grp_sql}
+ORDER BY patient_count DESC, ppc.care_site_name ASC
+LIMIT {query_plan.enforced_row_limit}
+""".strip()
+    return "WITH " + ",\n".join(ctes) + "\n" + body
+
+
 def compile_deterministic_sql(
     *,
     query_plan: AnalyticalQueryPlan,
@@ -888,6 +1613,26 @@ def compile_deterministic_sql(
     c4_by_id = {cs.concept_set_id: cs for cs in concept_sets}
     if outcome_concept_set is not None:
         c4_by_id[outcome_concept_set.concept_set_id] = outcome_concept_set
+
+    if query_plan.plan_mode == PlanMode.COHORT_LINE_LIST:
+        return _compile_cohort_line_list_sql(
+            query_plan=query_plan,
+            cohort_state=cohort_state,
+            c4_by_id=c4_by_id,
+            outcome_concept_set=outcome_concept_set,
+            schema_arm=schema_arm,
+        )
+
+    if query_plan.plan_mode == PlanMode.DEMOGRAPHIC_BREAKDOWN and "care_site" in (
+        directive.routing.breakdown_dimensions or ()
+    ):
+        return _compile_clinic_breakdown_sql(
+            query_plan=query_plan,
+            cohort_state=cohort_state,
+            c4_by_id=c4_by_id,
+            dims=directive.routing.breakdown_dimensions,
+            schema_arm=schema_arm,
+        )
 
     is_condition_temporal_trend = (
         query_plan.plan_mode == PlanMode.TEMPORAL_TREND
@@ -2196,6 +2941,19 @@ LIMIT {query_plan.enforced_row_limit}
     # 8. DEMOGRAPHIC_BREAKDOWN (stratified by gender / age_band / race)
     if query_plan.plan_mode == PlanMode.DEMOGRAPHIC_BREAKDOWN:
         dims = directive.routing.breakdown_dimensions or ("gender",)
+        if cohort_state.comparison_arms:
+            _append_disjoint_arm_ctes(
+                ctes,
+                eligible_cte=eligible_cte,
+                query_plan=query_plan,
+                cohort_state=cohort_state,
+                c4_by_id=c4_by_id,
+                targets=targets,
+                include_index_date=False,
+            )
+            breakdown_source_cte = "arm_assignments"
+        else:
+            breakdown_source_cte = eligible_cte
         if schema_arm == SchemaTargetArm.ARM_B_ANALYTICS_MART:
             select_cols: list[str] = []
             group_cols: list[str] = []
@@ -2217,7 +2975,7 @@ LIMIT {query_plan.enforced_row_limit}
 SELECT
     {sel_sql},
     COUNT(DISTINCT ep.person_id) AS patient_count
-FROM {eligible_cte} AS ep
+FROM {breakdown_source_cte} AS ep
 JOIN analytics_mart.mart_patient_summary AS mps ON mps.person_id = ep.person_id
 GROUP BY {grp_sql}
 ORDER BY patient_count DESC
@@ -2249,7 +3007,7 @@ LIMIT {query_plan.enforced_row_limit}
 SELECT
     {sel_sql},
     COUNT(DISTINCT ep.person_id) AS patient_count
-FROM {eligible_cte} AS ep
+FROM {breakdown_source_cte} AS ep
 {join_sql}
 GROUP BY {grp_sql}
 ORDER BY patient_count DESC

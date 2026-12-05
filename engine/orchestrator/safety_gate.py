@@ -45,6 +45,7 @@ from engine.orchestrator.types import (
     ASTValidationResult,
     AttemptDiagnostic,
     ExplainCheckResult,
+    PlanMode,
     SafetyGateOutcome,
     SanityCheckResult,
     ScalarValue,
@@ -1333,7 +1334,8 @@ def run_semantic_sanity_check(
         )
 
     # 2. All-NULL numeric metric collapse check.
-    if result.row_count >= 1 and high_c4s:
+    is_line_list = query_plan is not None and query_plan.plan_mode == PlanMode.COHORT_LINE_LIST
+    if result.row_count >= 1 and high_c4s and not is_line_list:
         for col_idx, col_name in enumerate(result.column_names):
             if not _is_numeric_metric_column(col_name):
                 continue
@@ -1355,7 +1357,8 @@ def run_semantic_sanity_check(
         col_index_map = {name.casefold(): idx for idx, name in enumerate(result.column_names)}
         has_numeric_summary = any(_is_unit_summary_column(name) for name in result.column_names)
         if (
-            has_numeric_summary
+            not is_line_list
+            and has_numeric_summary
             and not ast_result.filters_unit_concept_id
             and not ast_result.stratifies_by_unit
         ):

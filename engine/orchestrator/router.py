@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import date
+from typing import Literal
 
 from engine.contracts import ConceptSetContract, SessionCohortState, TemporalGranularity
 from engine.orchestrator.llm import OrchestratorLLMClient
@@ -98,8 +99,35 @@ _MEASUREMENT_FOR_COHORT_RE = re.compile(
 )
 _BREAKDOWN_RE = re.compile(
     r"\b(?:break\s*down|breakdown|stratify|group\s+by|"
-    r"by\s+(?:gender|sex|age(?:\s*band)?|race|ethnicity|month|quarter|year|week|day)|"
-    r"monthly\s+trend|over\s+time|time\s+trend)\b",
+    r"split\s+(?:(?:this|that|it|the\s+cohort)\s+)?by|"
+    r"trend\s+(?:(?:this|that|it|the\s+cohort)\s+)?(?:by|over)|"
+    r"(?:by|per)\s+(?:gender|sex|age(?:\s*band)?|race|ethnicity|"
+    r"clinic|care\s+site|facility|hospital|site|month|quarter|year|week|day)s?|"
+    r"(?:in|across|for)\s+each\s+(?:clinic|care\s+site|facility|hospital|site)|"
+    r"monthly\s+trend|volume\s+over\s+time|over\s+time|time\s+trend)\b",
+    re.IGNORECASE,
+)
+_ROSTER_GENERATION_CUE_RE = re.compile(
+    r"\b(?:chart[-\s]?review|patient\s+list|patient[-\s]?level)\b",
+    re.IGNORECASE,
+)
+_LINE_LIST_RE = re.compile(
+    r"\b(?:chart[-\s]?review|patient[-\s]?level(?:\s+(?:list|table|extract|spreadsheet|export))?|"
+    r"patient\s+list|line\s*list|linelist|"
+    r"(?:give\s+me|show(?:\s+me)?|generate|create|build|pull|get)\s+"
+    r"(?:a\s+|the\s+)?spreadsheet)\b",
+    re.IGNORECASE,
+)
+_EXPORT_RE = re.compile(
+    r"\b(?:export|download|save)\s+(?:(?:this|the|current)\s+)?"
+    r"(?:(?:table|results?|data|report|summary|line\s*list|linelist)\s+)?"
+    r"(?:(?:to|as)\s+(?:an?\s+)?)?(?:excel|xlsx|csv|spreadsheet)\b|"
+    r"\b(?:export|download)\s+(?:this|the\s+table)\b",
+    re.IGNORECASE,
+)
+_CHART_REQUEST_RE = re.compile(
+    r"\b(?:make|create|show|plot|draw|generate|render|turn\s+(?:this|it)\s+into)\s+"
+    r"(?:(?:a|an|this\s+as\s+a|it\s+as\s+a)\s+)?(?:chart|graph|plot|visual(?:ization)?)\b",
     re.IGNORECASE,
 )
 # Explicit continuation / anaphoric cues ONLY. Standalone demographic/date words (female, male,
@@ -151,10 +179,12 @@ _DATE_BEFORE_YEAR_RE = re.compile(r"\b(?:before|until|through)\s+(20\d{2})\b", r
 _WRAPPER_PREFIX_RE = re.compile(
     r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?"
     r"(?:show\s+(?:me\s+)?|list\s+|find\s+|get\s+|count\s+|calculate\s+|compute\s+|"
+    r"give\s+(?:me\s+)?|provide\s+(?:me\s+)?|pull\s+|build\s+|export\s+|download\s+|"
+    r"create\s+|generate\s+|make\s+|"
     r"compare\s+|analyze\s+|run\s+|evaluate\s+|perform\s+|detect\s+|"
     r"test\s+|assess\s+|check\s+|examine\s+|"
     r"what\s+is\s+(?:the\s+)?|what\s+are\s+(?:the\s+)?|"
-    r"how\s+many\s+|"
+    r"how\s+many(?:\s+|$)|"
     r"restrict\s+(?:this\s+|that\s+|it\s+|them\s+|the\s+cohort\s+)?to\s+|"
     r"filter\s+(?:this\s+|that\s+|it\s+|them\s+|the\s+cohort\s+)?to\s+|"
     r"narrow\s+(?:this\s+|that\s+|it\s+|them\s+|the\s+cohort\s+)?to\s+|"
@@ -192,7 +222,32 @@ _MODIFIER_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
     _DATE_BEFORE_ISO_RE,
     _DATE_BEFORE_YEAR_RE,
     re.compile(
+        r"\b(?:(?:are|is)\s+there|do\s+we\s+have|that\s+exist|exist(?:s)?|"
+        r"in\s+(?:the\s+|this\s+)?(?:dataset|database|system))\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:in|across|for)\s+each\s+(?:clinic|care\s+site|facility|hospital|site)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:by|per)\s+(?:clinic|care\s+site|facility|hospital|site)s?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
         r"\b(?:break\s*down|breakdown|stratify|group)\s+(?:by\s+)?[^,;.]*",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bsplit\s+(?:(?:this|that|it|the\s+cohort)\s+)?by\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\btrend\s+(?:(?:this|that|it|the\s+cohort)\s+)?(?:by|over)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:chart[-\s]?review|patient[-\s]?level|patient\s+list|line\s*list|linelist|spreadsheet)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -327,6 +382,127 @@ _PURE_FILLER_TOKENS: frozenset[str] = frozenset(
         "assess",
         "check",
         "examine",
+        "volume",
+        "split",
+        "chart",
+        "graph",
+        "plot",
+        "visualize",
+        "visualization",
+        "visual",
+        "table",
+        "spreadsheet",
+        "excel",
+        "xlsx",
+        "csv",
+        "export",
+        "download",
+        "save",
+        "line",
+        "list",
+        "review",
+        "chart-review",
+        "patient-level",
+        "linelist",
+        "there",
+        "each",
+        "clinic",
+        "clinics",
+        "care",
+        "site",
+        "sites",
+        "facility",
+        "hospital",
+        "make",
+        "create",
+        "draw",
+        "generate",
+        "render",
+        "give",
+        "into",
+        "as",
+        "current",
+        "results",
+        "result",
+    }
+)
+
+_ENTITY_OVERLAP_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "of",
+        "in",
+        "on",
+        "for",
+        "with",
+        "by",
+        "from",
+        "to",
+        "at",
+        "as",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "have",
+        "has",
+        "had",
+        "do",
+        "does",
+        "did",
+        "there",
+        "this",
+        "that",
+        "these",
+        "those",
+        "them",
+        "who",
+        "all",
+        "each",
+        "not",
+        "no",
+        "without",
+        "type",
+        "clinic",
+        "clinics",
+        "care",
+        "site",
+        "sites",
+        "clinical",
+        "patient",
+        "patients",
+        "person",
+        "persons",
+        "people",
+        "disease",
+        "disorder",
+        "syndrome",
+        "finding",
+        "condition",
+        "chronic",
+        "acute",
+        "primary",
+        "secondary",
+        "history",
+        "procedure",
+        "measurement",
+        "level",
+        "levels",
+        "value",
+        "values",
+        "test",
+        "tests",
+        "drug",
+        "medication",
+        "visit",
+        "visits",
     }
 )
 
@@ -348,6 +524,7 @@ class TurnDirective:
     end_date: date | None = None
     is_pure_modifier_turn: bool = False
     topic_pivot_detected: bool = False
+    requested_export_format: Literal["xlsx", "csv"] | None = None
     prompt_tokens: int = 0
     completion_tokens: int = 0
 
@@ -443,6 +620,12 @@ def _extract_breakdown_and_granularity(
         dims.append("age_band")
     if re.search(r"\b(?:by|and)\s+race\b", q_low):
         dims.append("race")
+    if re.search(
+        r"\b(?:by|per|and)\s+(?:clinic|care\s+site|facility|hospital|site)s?\b|"
+        r"\b(?:in|across|for)\s+each\s+(?:clinic|care\s+site|facility|hospital|site)\b",
+        q_low,
+    ):
+        dims.append("care_site")
 
     granularity: TemporalGranularity | None = None
     if re.search(r"\b(?:(?:by|and)\s+month|monthly)\b", q_low):
@@ -466,20 +649,31 @@ def _extract_breakdown_and_granularity(
 def _shares_locked_entity_tokens(
     phrases: tuple[str, ...],
     locked_concept_sets: dict[str, ConceptSetContract],
+    *,
+    active_concept_set_ids: tuple[str, ...] | None = None,
 ) -> bool:
     if not phrases or not locked_concept_sets:
         return False
+    active_ids = set(active_concept_set_ids) if active_concept_set_ids is not None else None
     locked_tokens: set[str] = set()
-    for cs in locked_concept_sets.values():
+    for cid, cs in locked_concept_sets.items():
+        if active_ids is not None and cid not in active_ids:
+            continue
         for tok in re.findall(r"[a-z0-9]+", cs.entity_span.casefold()):
-            if len(tok) >= 2:
+            if len(tok) >= 2 and tok not in _ENTITY_OVERLAP_STOPWORDS:
                 locked_tokens.add(tok)
         for item in cs.concepts:
             for tok in re.findall(r"[a-z0-9]+", item.concept_name.casefold()):
-                if len(tok) >= 3:
+                if len(tok) >= 3 and tok not in _ENTITY_OVERLAP_STOPWORDS:
                     locked_tokens.add(tok)
+    if not locked_tokens:
+        return False
     for phrase in phrases:
-        p_tokens = {t for t in re.findall(r"[a-z0-9]+", phrase.casefold()) if len(t) >= 2}
+        p_tokens = {
+            t
+            for t in re.findall(r"[a-z0-9]+", phrase.casefold())
+            if len(t) >= 2 and t not in _ENTITY_OVERLAP_STOPWORDS
+        }
         if p_tokens & locked_tokens:
             return True
     return False
@@ -852,6 +1046,8 @@ class IntentTierRouter:
         used_llm = False
         prompt_tokens = 0
         completion_tokens = 0
+        requested_export_format: Literal["xlsx", "csv"] | None = None
+        active_c4_ids = prior_state.active_concept_set_ids if prior_state is not None else None
 
         if explicit_operation is not None:
             operation = explicit_operation
@@ -865,6 +1061,47 @@ class IntentTierRouter:
             operation = ConversationalOperation.EXPLAIN_PRIOR
             confidence = 0.98
             rationale = "Detected prior-turn SQL/provenance inspection request."
+        elif _EXPORT_RE.search(query) and not _ROSTER_GENERATION_CUE_RE.search(query):
+            operation = ConversationalOperation.EXPORT_REQUEST
+            analytical_tier = AnalyticalTier.TIER_1_DESCRIPTIVE
+            requested_export_format = (
+                "csv" if re.search(r"\bcsv\b", query, re.IGNORECASE) else "xlsx"
+            )
+            confidence = 0.96
+            rationale = (
+                f"Detected conversational export request ({requested_export_format}); "
+                "read-only non-advancing turn."
+            )
+        elif _LINE_LIST_RE.search(query):
+            operation = ConversationalOperation.LINE_LIST
+            analytical_tier = AnalyticalTier.TIER_1_DESCRIPTIVE
+            confidence = 0.96
+            if (
+                prior_state is not None
+                and inclusion_phrases
+                and not _REFINE_CUE_RE.search(query)
+                and not _shares_locked_entity_tokens(
+                    tuple(inclusion_phrases), locked, active_concept_set_ids=active_c4_ids
+                )
+            ):
+                topic_pivot = True
+            rationale = "Detected patient-level chart-review line list request."
+        elif (
+            _CHART_REQUEST_RE.search(query)
+            and not inclusion_phrases
+            and not exclusion_phrases
+            and not arm_phrases
+            and outcome_phrase is None
+            and not dims
+            and granularity is None
+        ):
+            operation = ConversationalOperation.CHART_REQUEST
+            analytical_tier = AnalyticalTier.TIER_1_DESCRIPTIVE
+            confidence = 0.95
+            rationale = (
+                "Detected conversational chart request without new clinical criteria; "
+                "read-only non-advancing turn."
+            )
         elif arm_phrases or re.search(r"\bcompare\b", query, re.IGNORECASE):
             operation = ConversationalOperation.COMPARE_ARMS
             analytical_tier = AnalyticalTier.TIER_2_INFERENTIAL
@@ -873,7 +1110,9 @@ class IntentTierRouter:
                 prior_state is not None
                 and inclusion_phrases
                 and not _REFINE_CUE_RE.search(query)
-                and not _shares_locked_entity_tokens(tuple(inclusion_phrases), locked)
+                and not _shares_locked_entity_tokens(
+                    tuple(inclusion_phrases), locked, active_concept_set_ids=active_c4_ids
+                )
             ):
                 topic_pivot = True
             rationale = "Detected multi-arm comparison; routed to Tier 2 inferential extract."
@@ -887,7 +1126,10 @@ class IntentTierRouter:
             confidence = 0.97
             rationale = "Explicit topic-pivot/reset cue detected."
         elif _BREAKDOWN_RE.search(query) and (
-            is_pure_modifier_turn or _shares_locked_entity_tokens(tuple(inclusion_phrases), locked)
+            is_pure_modifier_turn
+            or _shares_locked_entity_tokens(
+                tuple(inclusion_phrases), locked, active_concept_set_ids=active_c4_ids
+            )
         ):
             operation = ConversationalOperation.ADD_BREAKDOWN
             confidence = 0.93
@@ -899,7 +1141,9 @@ class IntentTierRouter:
             operation = ConversationalOperation.REFINE_COHORT
             confidence = 0.92
             rationale = "Detected cohort refinement constraints extending prior C5 state."
-        elif _shares_locked_entity_tokens(tuple(inclusion_phrases), locked):
+        elif _shares_locked_entity_tokens(
+            tuple(inclusion_phrases), locked, active_concept_set_ids=active_c4_ids
+        ):
             operation = ConversationalOperation.REFINE_COHORT
             confidence = 0.85
             rationale = "Follow-up query references locked session concept(s)."
@@ -929,8 +1173,10 @@ class IntentTierRouter:
         if operation in (
             ConversationalOperation.UNDO_STEP,
             ConversationalOperation.EXPLAIN_PRIOR,
+            ConversationalOperation.CHART_REQUEST,
+            ConversationalOperation.EXPORT_REQUEST,
         ):
-            # Never pass undo/explain text as clinical phrases
+            # Never pass undo/explain/chart/export text as clinical phrases
             inclusion_phrases = []
             exclusion_phrases = []
             arm_phrases = []
@@ -962,6 +1208,7 @@ class IntentTierRouter:
             end_date=end_date,
             is_pure_modifier_turn=is_pure_modifier_turn,
             topic_pivot_detected=topic_pivot,
+            requested_export_format=requested_export_format,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
         )

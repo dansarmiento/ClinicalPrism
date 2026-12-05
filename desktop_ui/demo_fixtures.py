@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from desktop_ui.models import DemoPreset, StarterPrompt
 from engine.contracts import (
@@ -67,6 +67,12 @@ from engine.orchestrator import (
     load_dq_audit_summary,
 )
 from engine.orchestrator.session_state import DEFAULT_OBSERVATION_PERIOD_RULE
+
+_DEMO_LINE_LIST_GOVERNANCE_BANNER = (
+    "Patient-level chart-review line list (synthetic Synthea cohort): verify institutional "
+    "IRB and PHI/HIPAA governance approvals before exporting or sharing real EHR patient "
+    "identifiers."
+)
 
 STARTER_PROMPTS: tuple[StarterPrompt, ...] = (
     StarterPrompt(
@@ -356,6 +362,40 @@ def _c4_lisinopril() -> ConceptSetContract:
     )
 
 
+def _c4_insulin() -> ConceptSetContract:
+    return ConceptSetContract(
+        concept_set_id="cset-insulin-1596977",
+        entity_span="insulin",
+        confidence_band=ConfidenceBand.HIGH,
+        concepts=(
+            GroundedConceptItem(
+                concept_id=1596977,
+                vocabulary_id="RxNorm",
+                domain_id=OMOPDomain.DRUG,
+                standard_concept="S",
+                concept_name="insulin human, isophane",
+                include_descendants=True,
+                include_mapped=False,
+                is_excluded=False,
+            ),
+        ),
+        resolved_descendant_count=22,
+        matched_distinct_person_count=418,
+        dominant_unit_concept_id=None,
+        unit_homogeneity_flag=True,
+        excluded_concept_ids=(),
+        rrf_provenance=(
+            RRFProvenanceRecord(
+                concept_id=1596977,
+                lexical_rank=1,
+                vector_rank=1,
+                rrf_score=0.032787,
+                matched_synonym="insulin",
+            ),
+        ),
+    )
+
+
 def _c4_sulfonylurea() -> ConceptSetContract:
     return ConceptSetContract(
         concept_set_id="cset-sulfonylurea-1597756",
@@ -504,6 +544,7 @@ class DemoOrchestratorAdapter:
         self._store = InMemorySessionStore()
         self._dq_summary: DQAuditSummary | None = load_dq_audit_summary()
         self._turn_results: dict[tuple[str, int], OrchestratorTurnResult] = {}
+        self._latest_verified_result: dict[str, OrchestratorTurnResult] = {}
 
     @property
     def dq_audit_summary(self) -> DQAuditSummary | None:
@@ -532,25 +573,83 @@ class DemoOrchestratorAdapter:
             return self._build_explain_prior(request, trace_id)
 
         # 1. Explicit UNDO_STEP lossless DAG branching
+        is_roster_cue = any(
+            k in ql for k in ("chart review", "chart-review", "patient list", "patient-level")
+        )
+        is_line_list_cue = (
+            is_roster_cue
+            or any(k in ql for k in ("line list", "linelist"))
+            or (
+                any(
+                    k in ql
+                    for k in (
+                        "give me",
+                        "show me",
+                        "show",
+                        "generate",
+                        "create",
+                        "build",
+                        "pull",
+                        "get",
+                    )
+                )
+                and "spreadsheet" in ql
+            )
+        )
+        is_export_cue = request.explicit_operation == ConversationalOperation.EXPORT_REQUEST or (
+            ("export" in ql or "download" in ql or "save" in ql)
+            and any(
+                k in ql for k in ("excel", "xlsx", "csv", "spreadsheet", "this table", "the table")
+            )
+            and not is_roster_cue
+        )
+        is_chart_cue = request.explicit_operation == ConversationalOperation.CHART_REQUEST or any(
+            k in ql
+            for k in (
+                "make a chart",
+                "create a chart",
+                "show this as a chart",
+                "show as a chart",
+                "turn this into a chart",
+                "plot this",
+                "make a graph",
+                "create a graph",
+            )
+        )
+
         if request.explicit_operation == ConversationalOperation.UNDO_STEP:
             result = self._handle_undo(request, trace_id, prior_state)
+        elif is_export_cue:
+            return self._build_export_request(request, trace_id, prior_state)
+        elif is_chart_cue:
+            return self._build_chart_request(request, trace_id, prior_state)
+        elif request.explicit_operation == ConversationalOperation.LINE_LIST or is_line_list_cue:
+            result = self._build_line_list(request, trace_id, prior_state)
         elif "ceo" in ql or "salary" in ql or "budget" in ql:
             return self._build_t6_abstain(request, trace_id, prior_state)
         elif "ebola" in ql or "zero" in ql:
             return self._build_t6_zero_cohort(request, trace_id, prior_state)
         elif "small-cell" in ql or "small cell" in ql or "sulfonylurea" in ql:
             result = self._build_t5_small_cell(request, trace_id, prior_state)
+        elif "insulin" in ql and ("metformin" in ql or "compare" in ql):
+            result = self._build_t5_metformin_vs_insulin(request, trace_id, prior_state)
         elif "lisinopril" in ql and ("metformin" in ql or "compare" in ql):
             result = self._build_t5_metformin_vs_lisinopril(request, trace_id, prior_state)
         elif "pathway" in ql or "sankey" in ql:
             result = self._build_t5_sankey(request, trace_id, prior_state)
+        elif any(k in ql for k in ("clinic", "care site", "care_site", "facility")):
+            result = self._build_t1_clinic_bar(request, trace_id, prior_state)
+        elif any(k in ql for k in ("age band", "age group", "by age")):
+            result = self._build_t1_age_band_bar(request, trace_id, prior_state)
         elif "hypertension" in ql and (
             "gender" in ql or "by sex" in ql or "breakdown" in ql or "break down" in ql
         ):
             result = self._build_t1_htn_bar(request, trace_id, prior_state)
         elif "retry" in ql or "hypertension" in ql:
             result = self._build_t3_retry(request, trace_id, prior_state)
-        elif "monthly" in ql or "trend" in ql or "hba1c" in ql:
+        elif any(
+            k in ql for k in ("monthly", "trend", "hba1c", "over time", "by month", "by year")
+        ):
             result = self._build_t2_trend(request, trace_id, prior_state)
         elif "by sex" in ql or "gender" in ql or "breakdown" in ql or "break down" in ql:
             result = self._build_t1_bar(request, trace_id, prior_state)
@@ -566,7 +665,852 @@ class DemoOrchestratorAdapter:
             ResponseStatus.SUCCESS_WITH_CAVEATS,
         ):
             self._turn_results[(request.session_id, result.cohort_state.state_version)] = result
+            self._latest_verified_result[request.session_id] = result
         return result
+
+    def _commit_cohort_result(
+        self,
+        request: OrchestratorTurnRequest,
+        *,
+        trace_id: str,
+        state: SessionCohortState,
+        concept_sets: tuple[ConceptSetContract, ...],
+        routing: IntentRoutingDecision,
+        plan: AnalyticalQueryPlan,
+        sql_text: str,
+        rows_dicts: tuple[dict[str, Any], ...],
+        visual: VisualBlock,
+        caveat_banners: tuple[str, ...] = (),
+        dq_refs: tuple[str, ...] = (),
+        narrative_markdown: str,
+        numeric_digest_col: str | None = "patient_count",
+        elapsed_ms: float = 18.4,
+    ) -> OrchestratorTurnResult:
+        cols = tuple(rows_dicts[0].keys())
+        tab_rows = tuple(tuple(r[c] for c in cols) for r in rows_dicts)
+        pg_types = tuple(
+            "integer"
+            if isinstance(rows_dicts[0][c], int) and not isinstance(rows_dicts[0][c], bool)
+            else "double precision"
+            if isinstance(rows_dicts[0][c], float)
+            else "text"
+            for c in cols
+        )
+        tab = TabularResultSet(
+            column_names=cols,
+            column_pg_types=pg_types,
+            rows=tab_rows,
+            row_count=len(tab_rows),
+            enforced_row_limit=plan.enforced_row_limit,
+            truncated=False,
+        )
+        rcpt = _success_receipt(
+            receipt_id=f"rcpt-{trace_id}",
+            sql_text=sql_text,
+            tables=plan.target_tables,
+            row_count=len(tab_rows),
+            elapsed_ms=elapsed_ms,
+        )
+        diag = _attempt_diag_for_receipt(rcpt)
+        digests: tuple[NumericDigest, ...] = ()
+        if numeric_digest_col and numeric_digest_col in cols:
+            vals = [
+                float(r[numeric_digest_col])
+                for r in rows_dicts
+                if isinstance(r.get(numeric_digest_col), (int, float))
+                and not isinstance(r.get(numeric_digest_col), bool)
+            ]
+            if vals:
+                digests = (
+                    NumericDigest(
+                        column_name=numeric_digest_col,
+                        min_value=min(vals),
+                        max_value=max(vals),
+                    ),
+                )
+        col_profiles: list[ColumnProfile] = []
+        for c in cols:
+            sample = next((r[c] for r in rows_dicts if r.get(c) is not None), None)
+            if c in ("person_id", "qualifying_concept_id"):
+                role = ColumnSemanticRole.NOMINAL_CATEGORICAL
+            elif "date" in c:
+                role = ColumnSemanticRole.TEMPORAL
+            elif isinstance(sample, int) and not isinstance(sample, bool):
+                role = ColumnSemanticRole.COUNT_OR_RATE
+            elif isinstance(sample, float):
+                role = ColumnSemanticRole.CONTINUOUS_NUMERIC
+            else:
+                role = ColumnSemanticRole.NOMINAL_CATEGORICAL
+            col_profiles.append(
+                ColumnProfile(
+                    name=c,
+                    semantic_role=role,
+                    null_count=sum(1 for r in rows_dicts if r.get(c) is None),
+                    null_rate=round(
+                        sum(1 for r in rows_dicts if r.get(c) is None) / len(rows_dicts), 4
+                    ),
+                    distinct_count=len({r.get(c) for r in rows_dicts}),
+                    max_label_length=max(len(str(r.get(c) or "")) for r in rows_dicts),
+                )
+            )
+        profile = DataFrameProfile(
+            profile_id=f"prof-{trace_id}",
+            query_hash=rcpt.query_hash,
+            row_count=len(tab_rows),
+            column_count=len(cols),
+            truncated=False,
+            columns=tuple(col_profiles),
+            time_series_gap_flag=False,
+            unit_homogeneity_checked=True,
+            unit_homogeneous=True,
+            pre_computed_numeric_digest=digests,
+        )
+        status = (
+            ResponseStatus.SUCCESS_WITH_CAVEATS
+            if (caveat_banners or dq_refs)
+            else ResponseStatus.SUCCESS
+        )
+        narrative = NarrativeBlock(
+            summary_markdown=narrative_markdown,
+            evidence_citations=(
+                rcpt.receipt_id,
+                *(c.concept_set_id for c in concept_sets),
+                profile.profile_id,
+            ),
+            caveat_banners=caveat_banners,
+            numerical_auditor_passed=True,
+        )
+        waterfall = (
+            StageTelemetryEntry(
+                stage_name="stage1_router", latency_ms=2.2, prompt_tokens=0, completion_tokens=0
+            ),
+            StageTelemetryEntry(
+                stage_name="stage2_concept_and_state",
+                latency_ms=6.4,
+                prompt_tokens=0,
+                completion_tokens=0,
+            ),
+            StageTelemetryEntry(
+                stage_name="stage4_sql_planner",
+                latency_ms=3.1,
+                prompt_tokens=0,
+                completion_tokens=0,
+            ),
+            StageTelemetryEntry(
+                stage_name="stage5_safety_gate",
+                latency_ms=elapsed_ms,
+                prompt_tokens=0,
+                completion_tokens=0,
+            ),
+            StageTelemetryEntry(
+                stage_name="stage6_handoff", latency_ms=3.8, prompt_tokens=0, completion_tokens=0
+            ),
+        )
+        total_ms = round(sum(s.latency_ms for s in waterfall), 3)
+        envelope = TriModalResponseEnvelope(
+            response_id=f"resp-{trace_id}",
+            session_id=request.session_id,
+            turn_index=request.turn_index,
+            status=status,
+            narrative=narrative,
+            structured_evidence=StructuredEvidenceBlock(
+                statistical_results=(),
+                dataframe_profile=profile,
+                preview_rows=rows_dicts[:100],
+            ),
+            visual=visual,
+            telemetry=GlassBoxTelemetryBlock(
+                trace_id=trace_id,
+                total_latency_ms=total_ms,
+                prompt_tokens=0,
+                completion_tokens=0,
+                concept_sets=concept_sets,
+                cohort_state=state,
+                sql_receipts=(rcpt,),
+                dq_caveat_refs=dq_refs,
+            ),
+        )
+        self._store.lock_concept_sets(request.session_id, concept_sets)
+        self._store.save_turn_snapshot(
+            request.session_id,
+            PriorTurnSnapshot(
+                state_version=state.state_version,
+                cohort_state=state,
+                concept_sets=concept_sets,
+                sql_receipts=(rcpt,),
+                query_plan=plan,
+                routing=routing,
+            ),
+        )
+        return OrchestratorTurnResult(
+            trace_id=trace_id,
+            session_id=request.session_id,
+            turn_index=request.turn_index,
+            status=status,
+            routing=routing,
+            query_plan=plan,
+            cohort_state=state,
+            concept_sets=concept_sets,
+            sql_receipts=(rcpt,),
+            tabular_result=tab,
+            statistical_results=(),
+            stage_waterfall=waterfall,
+            dq_caveat_refs=dq_refs,
+            total_latency_ms=total_ms,
+            prompt_tokens=0,
+            completion_tokens=0,
+            attempt_diagnostics=(diag,),
+            response_envelope=envelope,
+        )
+
+    def _build_t1_clinic_bar(
+        self,
+        request: OrchestratorTurnRequest,
+        trace_id: str,
+        prior: SessionCohortState | None,
+    ) -> OrchestratorTurnResult:
+        prior_res = self._latest_verified_result.get(request.session_id)
+        if prior is not None:
+            ver, parent = self._next_version_pair(prior)
+            inclusions = prior.inclusion_criteria
+            exclusions = prior.exclusion_criteria
+            arms = prior.comparison_arms
+            base_pop = prior.base_population
+            active_ids = prior.active_concept_set_ids
+            csets = prior_res.concept_sets if prior_res is not None else (_c4_t2d(),)
+            diff_summary = (
+                f"Extended v{prior.state_version} (ADD_BREAKDOWN); breakdown=care_site_name"
+            )
+            title_prefix = inclusions[0].label if inclusions else "Active Cohort"
+        else:
+            c4 = _c4_htn() if "hypertension" in request.user_query.casefold() else _c4_t2d()
+            ver, parent = 1, None
+            inclusions = (
+                CohortFilterCriterion(
+                    criterion_id=f"inc-{c4.concept_set_id}",
+                    concept_set_id=c4.concept_set_id,
+                    label=c4.entity_span,
+                ),
+            )
+            exclusions = ()
+            arms = ()
+            base_pop = _default_base_pop()
+            active_ids = (c4.concept_set_id,)
+            csets = (c4,)
+            diff_summary = (
+                f"Initialized cohort; included=[{c4.entity_span}]; breakdown=care_site_name"
+            )
+            title_prefix = c4.entity_span
+
+        state = SessionCohortState(
+            session_id=request.session_id,
+            state_version=ver,
+            parent_version=parent,
+            base_population=base_pop,
+            active_concept_set_ids=active_ids,
+            inclusion_criteria=inclusions,
+            exclusion_criteria=exclusions,
+            comparison_arms=arms,
+            active_granularity=TemporalGranularity.NONE,
+            turn_diff_summary=diff_summary,
+        )
+        rows = (
+            {"care_site_name": "Fitchburg Outpatient Clinic", "patient_count": 412},
+            {"care_site_name": "SOUTH SHORE PRIMARY AND URGENT CARE LLC", "patient_count": 218},
+            {"care_site_name": "PATRIOT URGENT CARE PROFESSIONALS PC", "patient_count": 164},
+            {"care_site_name": "UMass Memorial Medical Center", "patient_count": 139},
+            {"care_site_name": "Other", "patient_count": 495},
+        )
+        sql = (
+            "SELECT care_site_name, COUNT(DISTINCT person_id) AS patient_count\n"
+            "FROM analytics_mart.mart_encounters\n"
+            "GROUP BY care_site_name\n"
+            "ORDER BY patient_count DESC\n"
+            "LIMIT 5000;"
+        )
+        q_hash = _sha256(sql)
+        chart_title = f"{title_prefix} Cohort by Clinic"
+        visual = VisualBlock(
+            render_mode=VisualRenderMode.PLOTLY_CHART,
+            alt_text=(
+                f"Horizontal bar chart breaking down {title_prefix} patients across primary care "
+                "clinics (Top 4 clinics plus Other)."
+            ),
+            chart_spec=ChartSpec(
+                chart_type=ChartType.BAR,
+                title=chart_title,
+                x_field="patient_count",
+                y_field="care_site_name",
+                x_label="Distinct Patients",
+                y_label="Primary Clinic",
+                source_query_hash=q_hash,
+            ),
+            rendered_spec={
+                "data": [
+                    {
+                        "type": "bar",
+                        "orientation": "h",
+                        "x": [r["patient_count"] for r in rows],
+                        "y": [r["care_site_name"] for r in rows],
+                        "marker": {"color": "#0072B2"},
+                    }
+                ],
+                "layout": {
+                    "title": {"text": chart_title},
+                    "xaxis": {"title": {"text": "Distinct Patients"}},
+                    "yaxis": {"title": {"text": "Primary Clinic"}, "autorange": "reversed"},
+                },
+            },
+        )
+        routing = IntentRoutingDecision(
+            operation=ConversationalOperation.ADD_BREAKDOWN,
+            analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+            confidence=0.97,
+            routing_rationale="Primary clinic breakdown across 1 primary care site per patient.",
+            breakdown_dimensions=("care_site",),
+        )
+        plan = AnalyticalQueryPlan(
+            plan_mode=PlanMode.DEMOGRAPHIC_BREAKDOWN,
+            analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+            target_tables=(
+                "analytics_mart.mart_conditions",
+                "analytics_mart.mart_encounters",
+                "analytics_mart.mart_patient_summary",
+            ),
+            enforced_row_limit=5000,
+            concept_set_ids=active_ids,
+        )
+        return self._commit_cohort_result(
+            request,
+            trace_id=trace_id,
+            state=state,
+            concept_sets=csets,
+            routing=routing,
+            plan=plan,
+            sql_text=sql,
+            rows_dicts=rows,
+            visual=visual,
+            narrative_markdown=(
+                f"### Clinic Breakdown (v{state.state_version})\n"
+                "- **Top Care Site**: **Fitchburg Outpatient Clinic** leads with "
+                "**412** distinct patients.\n"
+                "- **Grain**: Each patient is anchored deterministically to 1 primary clinic "
+                "(no double-counting across visits)."
+            ),
+        )
+
+    def _build_t1_age_band_bar(
+        self,
+        request: OrchestratorTurnRequest,
+        trace_id: str,
+        prior: SessionCohortState | None,
+    ) -> OrchestratorTurnResult:
+        prior_res = self._latest_verified_result.get(request.session_id)
+        csets = prior_res.concept_sets if prior_res is not None else (_c4_t2d(),)
+        ver, parent = self._next_version_pair(prior)
+        state = SessionCohortState(
+            session_id=request.session_id,
+            state_version=ver,
+            parent_version=parent,
+            base_population=prior.base_population if prior is not None else _default_base_pop(),
+            active_concept_set_ids=(
+                prior.active_concept_set_ids if prior is not None else (csets[0].concept_set_id,)
+            ),
+            inclusion_criteria=(
+                prior.inclusion_criteria
+                if prior is not None
+                else (
+                    CohortFilterCriterion(
+                        criterion_id="inc-t2d",
+                        concept_set_id=csets[0].concept_set_id,
+                        label="Type 2 diabetes",
+                    ),
+                )
+            ),
+            exclusion_criteria=prior.exclusion_criteria if prior is not None else (),
+            comparison_arms=prior.comparison_arms if prior is not None else (),
+            active_granularity=TemporalGranularity.NONE,
+            turn_diff_summary=(
+                f"Extended v{parent} (ADD_BREAKDOWN); breakdown=age_band"
+                if parent is not None
+                else "Initialized cohort; included=[Type 2 diabetes]; breakdown=age_band"
+            ),
+        )
+        rows = (
+            {"age_band": "18-34", "patient_count": 46},
+            {"age_band": "35-49", "patient_count": 198},
+            {"age_band": "50-64", "patient_count": 462},
+            {"age_band": "65-74", "patient_count": 389},
+            {"age_band": "75+", "patient_count": 333},
+        )
+        sql = (
+            "SELECT age_band, COUNT(DISTINCT person_id) AS patient_count\n"
+            "FROM analytics_mart.mart_patient_summary\n"
+            "GROUP BY age_band\n"
+            "ORDER BY age_band ASC\n"
+            "LIMIT 5000;"
+        )
+        q_hash = _sha256(sql)
+        visual = VisualBlock(
+            render_mode=VisualRenderMode.PLOTLY_CHART,
+            alt_text="Bar chart breaking down the active cohort across clinical age bands.",
+            chart_spec=ChartSpec(
+                chart_type=ChartType.BAR,
+                title="Active Cohort by Age Band",
+                x_field="age_band",
+                y_field="patient_count",
+                x_label="Age Band",
+                y_label="Distinct Patients",
+                source_query_hash=q_hash,
+            ),
+            rendered_spec={
+                "data": [
+                    {
+                        "type": "bar",
+                        "x": [r["age_band"] for r in rows],
+                        "y": [r["patient_count"] for r in rows],
+                        "marker": {"color": "#0072B2"},
+                    }
+                ],
+                "layout": {
+                    "title": {"text": "Active Cohort by Age Band"},
+                    "xaxis": {"title": {"text": "Age Band"}},
+                    "yaxis": {"title": {"text": "Distinct Patients"}},
+                },
+            },
+        )
+        routing = IntentRoutingDecision(
+            operation=ConversationalOperation.ADD_BREAKDOWN,
+            analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+            confidence=0.97,
+            routing_rationale="Demographic breakdown by age band requested.",
+            breakdown_dimensions=("age_band",),
+        )
+        plan = AnalyticalQueryPlan(
+            plan_mode=PlanMode.DEMOGRAPHIC_BREAKDOWN,
+            analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+            target_tables=("analytics_mart.mart_conditions", "analytics_mart.mart_patient_summary"),
+            enforced_row_limit=5000,
+            concept_set_ids=state.active_concept_set_ids,
+        )
+        return self._commit_cohort_result(
+            request,
+            trace_id=trace_id,
+            state=state,
+            concept_sets=csets,
+            routing=routing,
+            plan=plan,
+            sql_text=sql,
+            rows_dicts=rows,
+            visual=visual,
+            narrative_markdown=(
+                f"### Age Band Breakdown (v{state.state_version})\n"
+                "- **Peak Age Band**: **50-64** accounts for **462** distinct patients, followed "
+                "by **65-74** (**389** patients)."
+            ),
+        )
+
+    def _build_line_list(
+        self,
+        request: OrchestratorTurnRequest,
+        trace_id: str,
+        prior: SessionCohortState | None,
+    ) -> OrchestratorTurnResult:
+        routing = IntentRoutingDecision(
+            operation=ConversationalOperation.LINE_LIST,
+            analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+            confidence=0.98,
+            routing_rationale="Patient-level chart-review line list requested.",
+        )
+        if prior is None:
+            envelope = TriModalResponseEnvelope(
+                response_id=f"resp-{trace_id}",
+                session_id=request.session_id,
+                turn_index=request.turn_index,
+                status=ResponseStatus.AMBIGUOUS_CLARIFICATION,
+                narrative=NarrativeBlock(
+                    summary_markdown=(
+                        "### Active Cohort Required Before Patient-Level Export\n"
+                        "- **Guidance**: Specify a clinical cohort first (for example, Type 2 "
+                        "diabetes or hypertension) before requesting a chart-review line list."
+                    ),
+                    numerical_auditor_passed=True,
+                ),
+                structured_evidence=StructuredEvidenceBlock(),
+                visual=VisualBlock(
+                    render_mode=VisualRenderMode.EMPTY_STATE,
+                    alt_text="Specify a cohort first before extracting a patient line list.",
+                ),
+                telemetry=GlassBoxTelemetryBlock(
+                    trace_id=trace_id,
+                    total_latency_ms=4.2,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                ),
+            )
+            return OrchestratorTurnResult(
+                trace_id=trace_id,
+                session_id=request.session_id,
+                turn_index=request.turn_index,
+                status=ResponseStatus.AMBIGUOUS_CLARIFICATION,
+                routing=routing,
+                cohort_state=None,
+                concept_sets=(),
+                sql_receipts=(),
+                tabular_result=None,
+                total_latency_ms=4.2,
+                prompt_tokens=0,
+                completion_tokens=0,
+                short_circuit_reason="No active cohort is defined yet for LINE_LIST.",
+                response_envelope=envelope,
+            )
+
+        prior_res = self._latest_verified_result.get(request.session_id)
+        csets = prior_res.concept_sets if prior_res is not None else (_c4_t2d(),)
+        ver, parent = self._next_version_pair(prior)
+        state = SessionCohortState(
+            session_id=request.session_id,
+            state_version=ver,
+            parent_version=parent,
+            base_population=prior.base_population,
+            active_concept_set_ids=prior.active_concept_set_ids,
+            inclusion_criteria=prior.inclusion_criteria,
+            exclusion_criteria=prior.exclusion_criteria,
+            comparison_arms=prior.comparison_arms,
+            active_granularity=TemporalGranularity.NONE,
+            active_unit_concept_id=prior.active_unit_concept_id,
+            turn_diff_summary=f"Extended v{parent} (LINE_LIST); mode=COHORT_LINE_LIST",
+        )
+        q_name = (
+            prior.inclusion_criteria[0].label if prior.inclusion_criteria else "Type 2 diabetes"
+        )
+        q_cid = csets[0].concepts[0].concept_id if csets and csets[0].concepts else 201826
+        rows = tuple(
+            {
+                "person_id": 100100 + i,
+                "gender_name": "Female" if i % 2 == 0 else "Male",
+                "age_years": 48 + (i * 2),
+                "race_name": "White" if i % 3 != 0 else "Black or African American",
+                "qualifying_event_date": f"202{(i % 4) + 1}-0{(i % 8) + 1}-15",
+                "qualifying_concept_id": q_cid,
+                "qualifying_concept_name": q_name,
+                "primary_care_site_name": (
+                    "Fitchburg Outpatient Clinic"
+                    if i % 2 == 0
+                    else "SOUTH SHORE PRIMARY AND URGENT CARE LLC"
+                ),
+            }
+            for i in range(15)
+        )
+        sql = (
+            "SELECT mps.person_id, mps.gender_name, mps.age_years, mps.race_name,\n"
+            "       ev.qualifying_event_date, ev.qualifying_concept_id,\n"
+            "       ev.qualifying_concept_name, ev.primary_care_site_name\n"
+            "FROM analytics_mart.mart_patient_summary mps\n"
+            "LIMIT 5001;"
+        )
+        plan = AnalyticalQueryPlan(
+            plan_mode=PlanMode.COHORT_LINE_LIST,
+            analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+            target_tables=("analytics_mart.mart_conditions", "analytics_mart.mart_patient_summary"),
+            enforced_row_limit=5000,
+            concept_set_ids=state.active_concept_set_ids,
+            plan_notes=("1-row-per-patient chart-review line list (demo fixture).",),
+        )
+        visual = VisualBlock(
+            render_mode=VisualRenderMode.TABLE_ONLY,
+            alt_text="Patient-level chart-review line list table (15 patients, 1 row per person).",
+            chart_spec=None,
+            rendered_spec=None,
+        )
+        return self._commit_cohort_result(
+            request,
+            trace_id=trace_id,
+            state=state,
+            concept_sets=csets,
+            routing=routing,
+            plan=plan,
+            sql_text=sql,
+            rows_dicts=rows,
+            visual=visual,
+            caveat_banners=(_DEMO_LINE_LIST_GOVERNANCE_BANNER,),
+            numeric_digest_col=None,
+            narrative_markdown=(
+                f"### Patient-Level Chart-Review Line List (v{state.state_version})\n"
+                "- **Returned Cohort**: **15** distinct patients (**1** row per patient) matching "
+                "the active cohort criteria.\n"
+                "- **Export**: Use **Export Excel (.xlsx)** or **Export CSV** to download this "
+                "verified chart-review line list."
+            ),
+        )
+
+    def _build_export_request(
+        self,
+        request: OrchestratorTurnRequest,
+        trace_id: str,
+        prior: SessionCohortState | None,
+    ) -> OrchestratorTurnResult:
+        ql = request.user_query.casefold()
+        export_fmt: Literal["xlsx", "csv"] = "csv" if "csv" in ql else "xlsx"
+        routing = IntentRoutingDecision(
+            operation=ConversationalOperation.EXPORT_REQUEST,
+            analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+            confidence=0.98,
+            routing_rationale=f"Read-only export request ({export_fmt.upper()}) over active turn.",
+        )
+        prior_res = self._latest_verified_result.get(request.session_id)
+        if (
+            prior_res is None
+            or prior_res.tabular_result is None
+            or prior_res.tabular_result.row_count == 0
+            or prior_res.response_envelope is None
+        ):
+            envelope = TriModalResponseEnvelope(
+                response_id=f"resp-{trace_id}",
+                session_id=request.session_id,
+                turn_index=request.turn_index,
+                status=ResponseStatus.AMBIGUOUS_CLARIFICATION,
+                narrative=NarrativeBlock(
+                    summary_markdown=(
+                        "### No Active Verified Result to Export\n"
+                        "- **Guidance**: Run a clinical cohort query first so there is a verified "
+                        "result table available to export."
+                    ),
+                    numerical_auditor_passed=True,
+                ),
+                structured_evidence=StructuredEvidenceBlock(),
+                visual=VisualBlock(
+                    render_mode=VisualRenderMode.EMPTY_STATE,
+                    alt_text="No verified tabular result available yet to export.",
+                ),
+                telemetry=GlassBoxTelemetryBlock(
+                    trace_id=trace_id,
+                    total_latency_ms=3.5,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    cohort_state=prior,
+                ),
+            )
+            return OrchestratorTurnResult(
+                trace_id=trace_id,
+                session_id=request.session_id,
+                turn_index=request.turn_index,
+                status=ResponseStatus.AMBIGUOUS_CLARIFICATION,
+                routing=routing,
+                cohort_state=prior,
+                concept_sets=(),
+                sql_receipts=(),
+                tabular_result=None,
+                total_latency_ms=3.5,
+                prompt_tokens=0,
+                completion_tokens=0,
+                short_circuit_reason="No active verified result table exists to export.",
+                response_envelope=envelope,
+                requested_export_format=None,
+            )
+
+        prior_env = prior_res.response_envelope
+        prior_tab = prior_res.tabular_result
+        fmt_label = "Excel (.xlsx)" if export_fmt == "xlsx" else "CSV (.csv)"
+        envelope = TriModalResponseEnvelope(
+            response_id=f"resp-{trace_id}",
+            session_id=request.session_id,
+            turn_index=request.turn_index,
+            status=prior_env.status,
+            narrative=NarrativeBlock(
+                summary_markdown=(
+                    f"### Verified {fmt_label} Export Prepared\n"
+                    f"- **Rows Available**: **{prior_tab.row_count:,}** verified rows ready for "
+                    "download without altering the active cohort state.\n"
+                    "- **Manual Controls**: Use **Export Excel (.xlsx)** or **Export CSV** above "
+                    "the table to re-download at any time."
+                ),
+                evidence_citations=prior_env.narrative.evidence_citations,
+                caveat_banners=prior_env.narrative.caveat_banners,
+                numerical_auditor_passed=True,
+            ),
+            structured_evidence=prior_env.structured_evidence,
+            visual=prior_env.visual,
+            telemetry=GlassBoxTelemetryBlock(
+                trace_id=trace_id,
+                total_latency_ms=4.1,
+                prompt_tokens=0,
+                completion_tokens=0,
+                concept_sets=prior_res.concept_sets,
+                cohort_state=prior_res.cohort_state,
+                sql_receipts=prior_res.sql_receipts,
+                dq_caveat_refs=prior_res.dq_caveat_refs,
+            ),
+        )
+        return OrchestratorTurnResult(
+            trace_id=trace_id,
+            session_id=request.session_id,
+            turn_index=request.turn_index,
+            status=prior_env.status,
+            routing=routing,
+            query_plan=prior_res.query_plan,
+            cohort_state=prior_res.cohort_state,
+            concept_sets=prior_res.concept_sets,
+            sql_receipts=prior_res.sql_receipts,
+            tabular_result=prior_tab,
+            statistical_results=prior_res.statistical_results,
+            stage_waterfall=(
+                StageTelemetryEntry(
+                    stage_name="stage1_router", latency_ms=1.5, prompt_tokens=0, completion_tokens=0
+                ),
+                StageTelemetryEntry(
+                    stage_name="stage6_handoff",
+                    latency_ms=2.6,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                ),
+            ),
+            dq_caveat_refs=prior_res.dq_caveat_refs,
+            total_latency_ms=4.1,
+            prompt_tokens=0,
+            completion_tokens=0,
+            attempt_diagnostics=prior_res.attempt_diagnostics,
+            response_envelope=envelope,
+            requested_export_format=export_fmt,
+        )
+
+    def _build_chart_request(
+        self,
+        request: OrchestratorTurnRequest,
+        trace_id: str,
+        prior: SessionCohortState | None,
+    ) -> OrchestratorTurnResult:
+        routing = IntentRoutingDecision(
+            operation=ConversationalOperation.CHART_REQUEST,
+            analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+            confidence=0.97,
+            routing_rationale="Read-only chart guidance over active verified turn.",
+        )
+        prior_res = self._latest_verified_result.get(request.session_id)
+        if (
+            prior_res is None
+            or prior_res.tabular_result is None
+            or prior_res.tabular_result.row_count == 0
+            or prior_res.response_envelope is None
+        ):
+            envelope = TriModalResponseEnvelope(
+                response_id=f"resp-{trace_id}",
+                session_id=request.session_id,
+                turn_index=request.turn_index,
+                status=ResponseStatus.AMBIGUOUS_CLARIFICATION,
+                narrative=NarrativeBlock(
+                    summary_markdown=(
+                        "### No Active Verified Result to Chart\n"
+                        "- **Guidance**: Run a clinical cohort query first before requesting a "
+                        "visualization."
+                    ),
+                    numerical_auditor_passed=True,
+                ),
+                structured_evidence=StructuredEvidenceBlock(),
+                visual=VisualBlock(
+                    render_mode=VisualRenderMode.EMPTY_STATE,
+                    alt_text="No verified tabular result available yet to chart.",
+                ),
+                telemetry=GlassBoxTelemetryBlock(
+                    trace_id=trace_id,
+                    total_latency_ms=3.5,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    cohort_state=prior,
+                ),
+            )
+            return OrchestratorTurnResult(
+                trace_id=trace_id,
+                session_id=request.session_id,
+                turn_index=request.turn_index,
+                status=ResponseStatus.AMBIGUOUS_CLARIFICATION,
+                routing=routing,
+                cohort_state=prior,
+                concept_sets=(),
+                sql_receipts=(),
+                tabular_result=None,
+                total_latency_ms=3.5,
+                prompt_tokens=0,
+                completion_tokens=0,
+                short_circuit_reason="No active verified result table exists to chart.",
+                response_envelope=envelope,
+            )
+
+        prior_env = prior_res.response_envelope
+        prior_tab = prior_res.tabular_result
+        is_scalar = prior_env.visual.render_mode == VisualRenderMode.KPI_CARD or (
+            prior_tab.row_count <= 1
+        )
+        if is_scalar:
+            md = (
+                "### Single-Value Summary Retained as a KPI Card\n"
+                "- **Visual Hygiene**: A single scalar cohort count cannot be plotted as a "
+                "meaningful multi-category chart (avoiding a 1-bar chart).\n"
+                "- **Chartable Pivots**: Select **Show volume over time**, **Break down by age "
+                "band**, **Break down by sex**, or **Break down by clinic** below to generate an "
+                "interactive chart."
+            )
+        else:
+            md = (
+                "### Interactive Chart Active\n"
+                "- **Current View**: The active multi-row cohort breakdown is already rendered as "
+                "an interactive chart above.\n"
+                "- **Image Export**: Use **Download PNG** or **Download SVG** above the chart."
+            )
+        envelope = TriModalResponseEnvelope(
+            response_id=f"resp-{trace_id}",
+            session_id=request.session_id,
+            turn_index=request.turn_index,
+            status=prior_env.status,
+            narrative=NarrativeBlock(
+                summary_markdown=md,
+                evidence_citations=prior_env.narrative.evidence_citations,
+                caveat_banners=prior_env.narrative.caveat_banners,
+                numerical_auditor_passed=True,
+            ),
+            structured_evidence=prior_env.structured_evidence,
+            visual=prior_env.visual,
+            telemetry=GlassBoxTelemetryBlock(
+                trace_id=trace_id,
+                total_latency_ms=4.0,
+                prompt_tokens=0,
+                completion_tokens=0,
+                concept_sets=prior_res.concept_sets,
+                cohort_state=prior_res.cohort_state,
+                sql_receipts=prior_res.sql_receipts,
+                dq_caveat_refs=prior_res.dq_caveat_refs,
+            ),
+        )
+        return OrchestratorTurnResult(
+            trace_id=trace_id,
+            session_id=request.session_id,
+            turn_index=request.turn_index,
+            status=prior_env.status,
+            routing=routing,
+            query_plan=prior_res.query_plan,
+            cohort_state=prior_res.cohort_state,
+            concept_sets=prior_res.concept_sets,
+            sql_receipts=prior_res.sql_receipts,
+            tabular_result=prior_tab,
+            statistical_results=prior_res.statistical_results,
+            stage_waterfall=(
+                StageTelemetryEntry(
+                    stage_name="stage1_router", latency_ms=1.5, prompt_tokens=0, completion_tokens=0
+                ),
+                StageTelemetryEntry(
+                    stage_name="stage6_handoff",
+                    latency_ms=2.5,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                ),
+            ),
+            dq_caveat_refs=prior_res.dq_caveat_refs,
+            total_latency_ms=4.0,
+            prompt_tokens=0,
+            completion_tokens=0,
+            attempt_diagnostics=prior_res.attempt_diagnostics,
+            response_envelope=envelope,
+        )
 
     def _next_version_pair(self, prior: SessionCohortState | None) -> tuple[int, int | None]:
         if prior is None:
@@ -861,48 +1805,70 @@ class DemoOrchestratorAdapter:
         trace_id: str,
         prior: SessionCohortState | None,
     ) -> OrchestratorTurnResult:
-        c4 = _c4_t2d()
-        ver, parent = self._next_version_pair(prior)
-        state = SessionCohortState(
-            session_id=request.session_id,
-            state_version=ver,
-            parent_version=parent,
-            base_population=_default_base_pop(),
-            active_concept_set_ids=(c4.concept_set_id,),
-            inclusion_criteria=(
+        prior_res = self._latest_verified_result.get(request.session_id)
+        if prior is not None:
+            ver, parent = self._next_version_pair(prior)
+            inclusions = prior.inclusion_criteria
+            exclusions = prior.exclusion_criteria
+            arms = prior.comparison_arms
+            base_pop = prior.base_population
+            active_ids = prior.active_concept_set_ids
+            csets = prior_res.concept_sets if prior_res is not None else (_c4_t2d(),)
+            title_prefix = inclusions[0].label if inclusions else "Active Cohort"
+            is_htn = any("hypertension" in inc.label.casefold() for inc in inclusions)
+            female_n, male_n = (1784, 1628) if is_htn else (742, 686)
+            diff_summary = f"Extended v{parent} (ADD_BREAKDOWN); breakdown=gender_name"
+        else:
+            c4 = _c4_t2d()
+            ver, parent = 1, None
+            inclusions = (
                 CohortFilterCriterion(
                     criterion_id="inc-t2d",
                     concept_set_id=c4.concept_set_id,
                     label="Type 2 diabetes",
                 ),
-            ),
-            turn_diff_summary=(
-                "Initialized cohort; included=[Type 2 diabetes]; breakdown=gender_name"
-                if parent is None
-                else f"Extended v{parent} (ADD_BREAKDOWN); breakdown=gender_name"
-            ),
+            )
+            exclusions = ()
+            arms = ()
+            base_pop = _default_base_pop()
+            active_ids = (c4.concept_set_id,)
+            csets = (c4,)
+            title_prefix = "Type 2 Diabetes"
+            female_n, male_n = 742, 686
+            diff_summary = "Initialized cohort; included=[Type 2 diabetes]; breakdown=gender_name"
+
+        state = SessionCohortState(
+            session_id=request.session_id,
+            state_version=ver,
+            parent_version=parent,
+            base_population=base_pop,
+            active_concept_set_ids=active_ids,
+            inclusion_criteria=inclusions,
+            exclusion_criteria=exclusions,
+            comparison_arms=arms,
+            active_granularity=TemporalGranularity.NONE,
+            turn_diff_summary=diff_summary,
         )
         rows = (
-            {"gender_name": "Female", "patient_count": 742},
-            {"gender_name": "Male", "patient_count": 686},
+            {"gender_name": "Female", "patient_count": female_n},
+            {"gender_name": "Male", "patient_count": male_n},
         )
         sql = (
             "SELECT mps.gender_name, COUNT(DISTINCT mc.person_id) AS patient_count\n"
             "FROM analytics_mart.mart_conditions mc\n"
             "JOIN analytics_mart.mart_patient_summary mps ON mps.person_id = mc.person_id\n"
-            "JOIN vocab.concept_ancestor ca ON ca.descendant_concept_id = mc.condition_concept_id\n"
-            "WHERE ca.ancestor_concept_id = 201826\n"
             "GROUP BY mps.gender_name\n"
             "ORDER BY patient_count DESC\n"
             "LIMIT 5000;"
         )
         q_hash = _sha256(sql)
+        chart_title = f"{title_prefix} Cohort by Sex"
         visual = VisualBlock(
             render_mode=VisualRenderMode.PLOTLY_CHART,
-            alt_text="Bar chart showing 742 Female and 686 Male Type 2 diabetes patients.",
+            alt_text=f"Bar chart showing {female_n:,} Female and {male_n:,} Male patients.",
             chart_spec=ChartSpec(
                 chart_type=ChartType.BAR,
-                title="Type 2 Diabetes Cohort by Sex",
+                title=chart_title,
                 x_field="gender_name",
                 y_field="patient_count",
                 x_label="Sex",
@@ -914,12 +1880,12 @@ class DemoOrchestratorAdapter:
                     {
                         "type": "bar",
                         "x": ["Female", "Male"],
-                        "y": [742, 686],
+                        "y": [female_n, male_n],
                         "marker": {"color": ["#0072B2", "#E69F00"]},
                     }
                 ],
                 "layout": {
-                    "title": {"text": "Type 2 Diabetes Cohort by Sex"},
+                    "title": {"text": chart_title},
                     "xaxis": {"title": {"text": "Sex"}},
                     "yaxis": {"title": {"text": "Distinct Patients"}},
                 },
@@ -937,17 +1903,17 @@ class DemoOrchestratorAdapter:
             analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
             target_tables=("analytics_mart.mart_conditions", "analytics_mart.mart_patient_summary"),
             enforced_row_limit=5000,
-            concept_set_ids=(c4.concept_set_id,),
+            concept_set_ids=active_ids,
         )
         return self._commit_state_and_build_kpi(
             request=request,
             trace_id=trace_id,
             state=state,
-            concept_sets=(c4,),
+            concept_sets=csets,
             routing=routing,
             plan=plan,
             sql_text=sql,
-            patient_count=1428,
+            patient_count=female_n + male_n,
             caveat_banners=(),
             dq_refs=(),
             extra_rows=rows,
@@ -1061,6 +2027,106 @@ class DemoOrchestratorAdapter:
         trace_id: str,
         prior: SessionCohortState | None,
     ) -> OrchestratorTurnResult:
+        ql = request.user_query.casefold()
+        if prior is not None and "hba1c" not in ql and "diabetes" not in ql:
+            prior_res = self._latest_verified_result.get(request.session_id)
+            csets = prior_res.concept_sets if prior_res is not None else (_c4_t2d(),)
+            ver, parent = self._next_version_pair(prior)
+            title_prefix = (
+                prior.inclusion_criteria[0].label if prior.inclusion_criteria else "Active Cohort"
+            )
+            state = SessionCohortState(
+                session_id=request.session_id,
+                state_version=ver,
+                parent_version=parent,
+                base_population=prior.base_population,
+                active_concept_set_ids=prior.active_concept_set_ids,
+                inclusion_criteria=prior.inclusion_criteria,
+                exclusion_criteria=prior.exclusion_criteria,
+                comparison_arms=prior.comparison_arms,
+                active_granularity=TemporalGranularity.MONTH,
+                active_unit_concept_id=prior.active_unit_concept_id,
+                turn_diff_summary=f"Extended v{parent} (ADD_BREAKDOWN); granularity=MONTH",
+            )
+            trend_rows = tuple(
+                {
+                    "year_month": f"{2023 + (i // 12):04d}-{(i % 12) + 1:02d}",
+                    "patient_count": 42 + ((i * 3) % 19),
+                }
+                for i in range(24)
+            )
+            sql = (
+                "SELECT TO_CHAR(DATE_TRUNC('month', ev.event_date), 'YYYY-MM') AS year_month,\n"
+                "       COUNT(DISTINCT ev.person_id) AS patient_count\n"
+                "FROM analytics_mart.mart_conditions ev\n"
+                "GROUP BY 1 ORDER BY 1 ASC LIMIT 5000;"
+            )
+            q_hash = _sha256(sql)
+            chart_title = f"Monthly Patient Volume: {title_prefix}"
+            visual = VisualBlock(
+                render_mode=VisualRenderMode.PLOTLY_CHART,
+                alt_text=f"Monthly cohort volume line chart for {title_prefix} (24 months).",
+                chart_spec=ChartSpec(
+                    chart_type=ChartType.LINE,
+                    title=chart_title,
+                    x_field="year_month",
+                    y_field="patient_count",
+                    x_label="Month",
+                    y_label="Distinct Patients",
+                    source_query_hash=q_hash,
+                ),
+                rendered_spec={
+                    "data": [
+                        {
+                            "type": "scatter",
+                            "mode": "lines+markers",
+                            "name": "Distinct Patients",
+                            "x": [r["year_month"] for r in trend_rows],
+                            "y": [r["patient_count"] for r in trend_rows],
+                            "line": {"color": "#0072B2", "width": 2},
+                        }
+                    ],
+                    "layout": {
+                        "title": {"text": chart_title},
+                        "xaxis": {"title": {"text": "Month"}},
+                        "yaxis": {"title": {"text": "Distinct Patients"}},
+                    },
+                },
+            )
+            routing = IntentRoutingDecision(
+                operation=ConversationalOperation.ADD_BREAKDOWN,
+                analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+                confidence=0.96,
+                routing_rationale="Temporal volume breakdown over active cohort.",
+                requested_granularity=TemporalGranularity.MONTH,
+            )
+            plan = AnalyticalQueryPlan(
+                plan_mode=PlanMode.TEMPORAL_TREND,
+                analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+                target_tables=(
+                    "analytics_mart.mart_conditions",
+                    "analytics_mart.mart_patient_summary",
+                ),
+                enforced_row_limit=5000,
+                concept_set_ids=state.active_concept_set_ids,
+            )
+            return self._commit_cohort_result(
+                request,
+                trace_id=trace_id,
+                state=state,
+                concept_sets=csets,
+                routing=routing,
+                plan=plan,
+                sql_text=sql,
+                rows_dicts=trend_rows,
+                visual=visual,
+                narrative_markdown=(
+                    f"### Monthly Cohort Volume Trend (v{state.state_version})\n"
+                    f"- **Cohort**: Retained `{title_prefix}` across **24** monthly periods.\n"
+                    "- **Granularity**: Grouped by `MONTH` (`year_month`)."
+                ),
+            )
+
         c4_t2d = _c4_t2d()
         c4_hba1c = _c4_hba1c()
         ver, parent = self._next_version_pair(prior)
@@ -2552,6 +3618,315 @@ class DemoOrchestratorAdapter:
             ),
             dq_caveat_refs=(dq_ref,),
             total_latency_ms=58.4,
+            prompt_tokens=0,
+            completion_tokens=0,
+            attempt_diagnostics=(_attempt_diag_for_receipt(rcpt),),
+            response_envelope=envelope,
+        )
+
+    def _build_t5_metformin_vs_insulin(
+        self,
+        request: OrchestratorTurnRequest,
+        trace_id: str,
+        prior: SessionCohortState | None,
+    ) -> OrchestratorTurnResult:
+        c_t2d = _c4_t2d()
+        c_met = _c4_metformin()
+        c_ins = _c4_insulin()
+        c_hb = _c4_hba1c()
+        ver, parent = self._next_version_pair(prior)
+        state = SessionCohortState(
+            session_id=request.session_id,
+            state_version=ver,
+            parent_version=parent,
+            base_population=_default_base_pop(),
+            active_concept_set_ids=(
+                c_t2d.concept_set_id,
+                c_met.concept_set_id,
+                c_ins.concept_set_id,
+                c_hb.concept_set_id,
+            ),
+            inclusion_criteria=(
+                CohortFilterCriterion(
+                    criterion_id="inc-t2d",
+                    concept_set_id=c_t2d.concept_set_id,
+                    label="Type 2 diabetes",
+                ),
+            ),
+            comparison_arms=(
+                ComparisonArmSpec(
+                    arm_id="arm-1", label="Metformin", concept_set_ids=(c_met.concept_set_id,)
+                ),
+                ComparisonArmSpec(
+                    arm_id="arm-2", label="Insulin", concept_set_ids=(c_ins.concept_set_id,)
+                ),
+            ),
+            active_unit_concept_id=8554,
+            turn_diff_summary=(
+                "Comparative arms=[Metformin vs Insulin] in Type 2 diabetes; "
+                "outcome=HbA1c (unit_concept_id=8554)"
+            ),
+        )
+        sql = (
+            "SELECT arm_label, person_id, value_as_number\n"
+            "FROM analytics_mart.mart_measurements\n"
+            "WHERE measurement_concept_id = 3004410 AND unit_concept_id = 8554\n"
+            "LIMIT 50000;"
+        )
+        rcpt = _success_receipt(
+            receipt_id=f"rcpt-{trace_id}",
+            sql_text=sql,
+            tables=("analytics_mart.mart_measurements", "analytics_mart.mart_drug_exposures"),
+            row_count=2,
+            elapsed_ms=34.5,
+        )
+        stat = StatisticalComputeResult(
+            compute_id=f"stat-{trace_id}",
+            query_hash=rcpt.query_hash,
+            test_family=StatTestFamily.WELCH_T_TEST,
+            parametric_assumption_rationale=(
+                "Welch two-sample t-test applied across sufficiently powered Type 2 diabetes "
+                "HbA1c (%) arms (n1=318, n2=184; no SMALL_CELL_BLOCKED)."
+            ),
+            group_summaries=(
+                GroupSummaryStats(
+                    group_label="Metformin", n=318, mean=7.14, sd=0.79, median=7.1, iqr=0.8
+                ),
+                GroupSummaryStats(
+                    group_label="Insulin", n=184, mean=7.89, sd=0.94, median=7.8, iqr=1.1
+                ),
+            ),
+            test_statistic=-9.12,
+            effect_size=EffectSizeEstimate(metric_name="cohens_d", value=-0.88),
+            ci_95=ConfidenceInterval95(lower=-1.07, upper=-0.69, level=0.95),
+            raw_p_value=0.0001,
+            fdr_adjusted_p_value=0.0001,
+            plotting_arrays=(
+                PlottingSeriesData(
+                    series_name="Mean HbA1c (%)",
+                    x_values=("Metformin", "Insulin"),
+                    y_values=(7.14, 7.89),
+                ),
+            ),
+            guardrails=(StatGuardrail.OBSERVATIONAL_NON_CAUSAL,),
+        )
+        rows = (
+            {"arm_label": "Metformin", "n": 318, "mean_hba1c_pct": 7.14, "sd": 0.79},
+            {"arm_label": "Insulin", "n": 184, "mean_hba1c_pct": 7.89, "sd": 0.94},
+        )
+        tab = TabularResultSet(
+            column_names=("arm_label", "n", "mean_hba1c_pct", "sd"),
+            column_pg_types=("text", "integer", "double precision", "double precision"),
+            rows=(("Metformin", 318, 7.14, 0.79), ("Insulin", 184, 7.89, 0.94)),
+            row_count=2,
+            enforced_row_limit=50000,
+            truncated=False,
+        )
+        profile = DataFrameProfile(
+            profile_id=f"prof-{trace_id}",
+            query_hash=rcpt.query_hash,
+            row_count=2,
+            column_count=4,
+            truncated=False,
+            columns=(
+                ColumnProfile(
+                    name="arm_label",
+                    semantic_role=ColumnSemanticRole.NOMINAL_CATEGORICAL,
+                    null_count=0,
+                    null_rate=0.0,
+                    distinct_count=2,
+                    max_label_length=9,
+                ),
+                ColumnProfile(
+                    name="n",
+                    semantic_role=ColumnSemanticRole.COUNT_OR_RATE,
+                    null_count=0,
+                    null_rate=0.0,
+                    distinct_count=2,
+                    max_label_length=3,
+                ),
+                ColumnProfile(
+                    name="mean_hba1c_pct",
+                    semantic_role=ColumnSemanticRole.CONTINUOUS_NUMERIC,
+                    null_count=0,
+                    null_rate=0.0,
+                    distinct_count=2,
+                    max_label_length=4,
+                    unit_concept_id=8554,
+                ),
+                ColumnProfile(
+                    name="sd",
+                    semantic_role=ColumnSemanticRole.CONTINUOUS_NUMERIC,
+                    null_count=0,
+                    null_rate=0.0,
+                    distinct_count=2,
+                    max_label_length=4,
+                ),
+            ),
+            time_series_gap_flag=False,
+            unit_homogeneity_checked=True,
+            unit_homogeneous=True,
+            homogeneous_unit_concept_id=8554,
+        )
+        dq_ref = "warn_completeness_measurement_unit_populated"
+        caveats = (
+            "Observational analysis only; associations do not establish causal treatment effects.",
+            f"[{dq_ref}] Measurement unit completeness warning: query filtered strictly to "
+            "unit_concept_id=8554 (%).",
+        )
+        visual = VisualBlock(
+            render_mode=VisualRenderMode.PLOTLY_CHART,
+            alt_text=(
+                "Box plot comparing HbA1c (%) in Type 2 diabetes patients taking Metformin "
+                "(n=318, mean 7.14%) vs. Insulin (n=184, mean 7.89%)."
+            ),
+            chart_spec=ChartSpec(
+                chart_type=ChartType.BOX,
+                title="HbA1c (%) in Type 2 Diabetes: Metformin vs. Insulin",
+                x_field="arm_label",
+                y_field="mean_hba1c_pct",
+                x_label="Treatment Arm",
+                y_label="HbA1c (%)",
+                source_query_hash=rcpt.query_hash,
+            ),
+            rendered_spec={
+                "data": [
+                    {
+                        "type": "box",
+                        "name": "Metformin (n=318)",
+                        "y": [6.3, 6.7, 7.1, 7.6, 8.1],
+                        "marker": {"color": "#0072B2"},
+                    },
+                    {
+                        "type": "box",
+                        "name": "Insulin (n=184)",
+                        "y": [6.9, 7.3, 7.8, 8.4, 9.2],
+                        "marker": {"color": "#E69F00"},
+                    },
+                ],
+                "layout": {
+                    "title": {"text": "HbA1c (%) in Type 2 Diabetes: Metformin vs. Insulin"},
+                    "xaxis": {"title": {"text": "Treatment Arm"}},
+                    "yaxis": {"title": {"text": "HbA1c (%)"}},
+                },
+            },
+        )
+        envelope = TriModalResponseEnvelope(
+            response_id=f"resp-{trace_id}",
+            session_id=request.session_id,
+            turn_index=request.turn_index,
+            status=ResponseStatus.SUCCESS_WITH_CAVEATS,
+            narrative=NarrativeBlock(
+                summary_markdown=(
+                    "### Comparative Cohort Analysis: Metformin vs. Insulin HbA1c\n"
+                    "- **Group Comparison**: **Metformin** (`n = 318`, mean **7.14%**) had lower "
+                    "mean HbA1c than **Insulin** (`n = 184`, mean **7.89%**) among Type 2 "
+                    "diabetes patients (Welch `p = 0.0001`).\n"
+                    "- **Small-Cell Check**: Both treatment arms exceed `n >= 30`; small-cell "
+                    "hold cleared."
+                ),
+                evidence_citations=(
+                    stat.compute_id,
+                    rcpt.receipt_id,
+                    c_t2d.concept_set_id,
+                    c_met.concept_set_id,
+                    c_ins.concept_set_id,
+                    c_hb.concept_set_id,
+                ),
+                caveat_banners=caveats,
+                numerical_auditor_passed=True,
+            ),
+            structured_evidence=StructuredEvidenceBlock(
+                statistical_results=(stat,),
+                dataframe_profile=profile,
+                preview_rows=rows,
+            ),
+            visual=visual,
+            telemetry=GlassBoxTelemetryBlock(
+                trace_id=trace_id,
+                total_latency_ms=52.0,
+                prompt_tokens=0,
+                completion_tokens=0,
+                concept_sets=(c_t2d, c_met, c_ins, c_hb),
+                cohort_state=state,
+                sql_receipts=(rcpt,),
+                dq_caveat_refs=(dq_ref,),
+            ),
+        )
+        routing = IntentRoutingDecision(
+            operation=ConversationalOperation.COMPARE_ARMS,
+            analytical_tier=AnalyticalTier.TIER_2_INFERENTIAL,
+            confidence=0.98,
+            routing_rationale=(
+                "Tier 2 comparative group analysis: Type 2 diabetes Metformin vs. Insulin HbA1c."
+            ),
+        )
+        plan = AnalyticalQueryPlan(
+            plan_mode=PlanMode.COMPARE_ARMS_EXTRACT,
+            analytical_tier=AnalyticalTier.TIER_2_INFERENTIAL,
+            target_tables=(
+                "analytics_mart.mart_measurements",
+                "analytics_mart.mart_drug_exposures",
+            ),
+            active_unit_concept_id=8554,
+            enforced_row_limit=50000,
+            concept_set_ids=(
+                c_t2d.concept_set_id,
+                c_met.concept_set_id,
+                c_ins.concept_set_id,
+                c_hb.concept_set_id,
+            ),
+        )
+        csets = (c_t2d, c_met, c_ins, c_hb)
+        self._store.lock_concept_sets(request.session_id, csets)
+        self._store.save_turn_snapshot(
+            request.session_id,
+            PriorTurnSnapshot(
+                state_version=ver,
+                cohort_state=state,
+                concept_sets=csets,
+                sql_receipts=(rcpt,),
+                query_plan=plan,
+                routing=routing,
+            ),
+        )
+        return OrchestratorTurnResult(
+            trace_id=trace_id,
+            session_id=request.session_id,
+            turn_index=request.turn_index,
+            status=ResponseStatus.SUCCESS_WITH_CAVEATS,
+            routing=routing,
+            query_plan=plan,
+            cohort_state=state,
+            concept_sets=csets,
+            sql_receipts=(rcpt,),
+            tabular_result=tab,
+            statistical_results=(stat,),
+            stage_waterfall=(
+                StageTelemetryEntry(
+                    stage_name="stage1_router", latency_ms=2.0, prompt_tokens=0, completion_tokens=0
+                ),
+                StageTelemetryEntry(
+                    stage_name="stage5_safety_gate",
+                    latency_ms=30.0,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                ),
+                StageTelemetryEntry(
+                    stage_name="stage5b_statistical_compute",
+                    latency_ms=15.0,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                ),
+                StageTelemetryEntry(
+                    stage_name="stage6_handoff",
+                    latency_ms=5.0,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                ),
+            ),
+            dq_caveat_refs=(dq_ref,),
+            total_latency_ms=52.0,
             prompt_tokens=0,
             completion_tokens=0,
             attempt_diagnostics=(_attempt_diag_for_receipt(rcpt),),

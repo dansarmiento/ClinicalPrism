@@ -23,8 +23,9 @@ Options:
   -h, --help      Show this help message and exit.
 
 Environment:
-  PGHOST          Live mode checks local PostgreSQL 18 on 127.0.0.1:5432 (rejects non-default).
-  PGPORT          Live mode checks local PostgreSQL 18 on 127.0.0.1:5432 (rejects non-5432).
+  PGHOST          PostgreSQL host for live mode (default: 127.0.0.1; non-empty, no whitespace).
+  PGPORT          PostgreSQL TCP port for live mode (default: 5432; decimal 1..65535).
+                  Both are forwarded to Stage 2 & Stage 5 in live mode.
                   Use --demo for offline fixtures.
 EOF
 }
@@ -67,15 +68,15 @@ fi
 cd "$REPO_ROOT"
 
 if [[ "$MODE" == "live" ]]; then
+  if [[ -z "$PGHOST" || "$PGHOST" =~ [[:space:]] ]]; then
+    echo "ERROR: PGHOST must be a non-empty hostname without whitespace (got: ${PGHOST})." >&2
+    exit 2
+  fi
   if ! [[ "$PGPORT" =~ ^[1-9][0-9]*$ ]] || (( 10#$PGPORT < 1 || 10#$PGPORT > 65535 )); then
     echo "ERROR: PGPORT must be a decimal integer between 1 and 65535 (got: $PGPORT)." >&2
     exit 2
   fi
-  if [[ "$PGHOST" != "127.0.0.1" && "$PGHOST" != "localhost" ]] || [[ "$PGPORT" != "5432" ]]; then
-    echo "ERROR: Live mode requires PostgreSQL 18 on 127.0.0.1:5432 because Stage 2 terminology resolution binds to 127.0.0.1:5432 (got PGHOST=${PGHOST}, PGPORT=${PGPORT})." >&2
-    echo "Unset non-default PGHOST/PGPORT overrides or launch offline fixtures via: ./scripts/launch.sh --demo" >&2
-    exit 2
-  fi
+  export PGHOST PGPORT
   PG_ISREADY_BIN=""
   if command -v pg_isready >/dev/null 2>&1; then
     PG_ISREADY_BIN="$(command -v pg_isready)"

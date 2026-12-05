@@ -30,6 +30,7 @@ from desktop_ui.exporters import (
     sanitize_download_filename,
 )
 from desktop_ui.m6_receipt_snapshot import FROZEN_MANIFEST_ID, FROZEN_SNAPSHOT_RUN_ID
+from desktop_ui.models import derive_follow_up_chips
 from desktop_ui.server import (
     MAX_REQUEST_BODY_BYTES,
     DesktopUIServerConfig,
@@ -42,13 +43,22 @@ from engine.contracts import (
     AblationId,
     BasePopulationSpec,
     CacheMode,
+    ChartSpec,
+    ChartType,
+    ColumnProfile,
+    ColumnSemanticRole,
+    ConceptSetContract,
+    ConfidenceBand,
+    DataFrameProfile,
     DateWindow,
     DemographicBounds,
     EvalSplit,
     GlassBoxTelemetryBlock,
+    GroundedConceptItem,
     GroupSummaryStats,
     HardFailVetoFlags,
     NarrativeBlock,
+    OMOPDomain,
     ResponseStatus,
     SessionCohortState,
     SevenAxisScores,
@@ -56,14 +66,19 @@ from engine.contracts import (
     StatisticalComputeResult,
     StatTestFamily,
     StructuredEvidenceBlock,
+    TemporalGranularity,
     TriModalResponseEnvelope,
     VisualBlock,
     VisualRenderMode,
 )
 from engine.orchestrator import (
+    AnalyticalQueryPlan,
     AnalyticalTier,
+    ClinicalPrismOrchestrator,
     ConversationalOperation,
+    InMemorySessionStore,
     IntentRoutingDecision,
+    PlanMode,
     PriorTurnSnapshot,
     SQLiteSessionStore,
     TabularResultSet,
@@ -973,30 +988,55 @@ def test_comparative_arms_xlsx_and_all_four_starter_prompts(demo_server) -> None
     assert len(s4["c9"]["structured_evidence"]["statistical_results"]) == 1
 
 
-def test_pghost_pgport_propagation_and_bracketed_caveat_ordering() -> None:
-    """MEDIUM-02 & LOW-02: Live mode enforces 127.0.0.1:5432 & bracketed caveats stay visible."""
+def test_pghost_pgport_propagation_and_bracketed_caveat_ordering(monkeypatch) -> None:
+    """MEDIUM-02 & LOW-02: PGHOST/PGPORT forward to Stage 2 & 5; bracketed caveats stay visible."""
     default_cfg = build_live_orchestrator_config({})
     assert default_cfg.db.host == "127.0.0.1"
     assert default_cfg.db.port == 5432
 
-    for valid_env in (
-        {"PGHOST": "127.0.0.1", "PGPORT": "5432"},
-        {"PGHOST": "localhost", "PGPORT": "5432"},
+    import engine.orchestrator.graph as orch_graph
+
+    captured_terminology_dbs: list[tuple[str, int]] = []
+
+    class _StubResolver:
+        def __init__(self, *, manifest, config, local_files_only=True) -> None:
+            del manifest, local_files_only
+            captured_terminology_dbs.append((config.db.host, config.db.port))
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(orch_graph, "ConceptResolver", _StubResolver)
+
+    for valid_env, exp_host, exp_port in (
+        ({"PGHOST": "127.0.0.1", "PGPORT": "5432"}, "127.0.0.1", 5432),
+        ({"PGHOST": "localhost", "PGPORT": "5432"}, "localhost", 5432),
+        ({"PGHOST": "pg18.custom.local", "PGPORT": "5433"}, "pg18.custom.local", 5433),
+        ({"PGHOST": "10.0.0.5", "PGPORT": "15432"}, "10.0.0.5", 15432),
     ):
         cfg = build_live_orchestrator_config(valid_env)
-        assert cfg.db.host == "127.0.0.1"
-        assert cfg.db.port == 5432
+        assert cfg.db.host == exp_host
+        assert cfg.db.port == exp_port
+        orch = ClinicalPrismOrchestrator(config=cfg, session_store=InMemorySessionStore())
+        try:
+            assert orch._backend._config.db.host == exp_host
+            assert orch._backend._config.db.port == exp_port
+            orch._get_resolver()
+            assert captured_terminology_dbs[-1] == (exp_host, exp_port)
+        finally:
+            orch.close()
 
     for bad_env in (
-        {"PGHOST": "pg18.custom.local"},
-        {"PGHOST": "10.0.0.5", "PGPORT": "5432"},
-        {"PGPORT": "5433"},
+        {"PGHOST": "   "},
+        {"PGHOST": "bad host"},
+        {"PGHOST": "db\tlocal"},
         {"PGPORT": "notaport"},
         {"PGPORT": "0"},
         {"PGPORT": "70000"},
         {"PGPORT": "05432"},
+        {"PGPORT": " 5432"},
     ):
-        with pytest.raises(ValueError, match=r"127\.0\.0\.1:5432"):
+        with pytest.raises(ValueError):
             build_live_orchestrator_config(bad_env)
 
     # LOW-02: Unknown [custom_check] banner containing guardrail words is NOT skipped
@@ -1062,4 +1102,532 @@ def test_pghost_pgport_propagation_and_bracketed_caveat_ordering() -> None:
         and c.raw_id == "custom_small_cell_dq"
         and c.inspect_target == "tier3_dq"
         for c in presented
+    )
+
+
+def _make_chip_test_envelope(
+    *,
+    status: ResponseStatus = ResponseStatus.SUCCESS,
+    render_mode: VisualRenderMode = VisualRenderMode.KPI_CARD,
+    preview_rows: tuple[dict[str, Any], ...] = (),
+    granularity: TemporalGranularity = TemporalGranularity.NONE,
+    stats: tuple[StatisticalComputeResult, ...] = (),
+    csets: tuple[ConceptSetContract, ...] = (),
+    has_cohort: bool = True,
+    with_arm: bool = False,
+    truncated: bool = False,
+    banners: tuple[str, ...] = (),
+    row_count_for_profile: int = 1,
+) -> TriModalResponseEnvelope:
+    cohort = (
+        SessionCohortState(
+            session_id="s-chip",
+            state_version=1,
+            parent_version=None,
+            base_population=BasePopulationSpec(
+                observation_period_rule="Active",
+                date_bounds=DateWindow(),
+                demographics=DemographicBounds(),
+            ),
+            active_granularity=granularity,
+            turn_diff_summary="init",
+        )
+        if has_cohort
+        else None
+    )
+    if cohort is not None and with_arm:
+        from engine.contracts import ComparisonArmSpec
+
+        cohort = cohort.model_copy(
+            update={
+                "comparison_arms": (
+                    ComparisonArmSpec(arm_id="a1", label="Metformin", concept_set_ids=("cs-1",)),
+                    ComparisonArmSpec(arm_id="a2", label="Insulin", concept_set_ids=("cs-2",)),
+                )
+            }
+        )
+    rcpt = _success_receipt(
+        receipt_id="rcpt-chip",
+        sql_text="SELECT 1 LIMIT 5000;",
+        tables=("analytics_mart.mart_patient_summary",),
+        row_count=row_count_for_profile,
+    )
+    profile = DataFrameProfile(
+        profile_id="prof-chip",
+        query_hash=rcpt.query_hash,
+        row_count=row_count_for_profile,
+        column_count=max(1, len(preview_rows[0])) if preview_rows else 1,
+        truncated=truncated,
+        columns=tuple(
+            ColumnProfile(
+                name=k,
+                semantic_role=ColumnSemanticRole.NOMINAL_CATEGORICAL,
+                null_count=0,
+                null_rate=0.0,
+                distinct_count=1,
+                max_label_length=12,
+            )
+            for k in (preview_rows[0].keys() if preview_rows else ("patient_count",))
+        ),
+        time_series_gap_flag=False,
+        unit_homogeneity_checked=True,
+        unit_homogeneous=True,
+    )
+    return TriModalResponseEnvelope(
+        response_id="resp-chip",
+        session_id="s-chip",
+        turn_index=0,
+        status=status,
+        narrative=NarrativeBlock(
+            summary_markdown="Summary",
+            caveat_banners=banners,
+            numerical_auditor_passed=True,
+        ),
+        structured_evidence=StructuredEvidenceBlock(
+            statistical_results=stats,
+            dataframe_profile=profile if (preview_rows or truncated) else None,
+            preview_rows=preview_rows,
+        ),
+        visual=VisualBlock(
+            render_mode=render_mode,
+            alt_text="Visual",
+            chart_spec=(
+                ChartSpec(
+                    chart_type=ChartType.BAR,
+                    title="Test Chart",
+                    x_field="x",
+                    y_field="y",
+                    x_label="X",
+                    y_label="Y",
+                    source_query_hash=rcpt.query_hash,
+                )
+                if render_mode == VisualRenderMode.PLOTLY_CHART
+                else None
+            ),
+            rendered_spec=(
+                {"data": [{"type": "bar", "x": ["A"], "y": [1]}], "layout": {}}
+                if render_mode == VisualRenderMode.PLOTLY_CHART
+                else None
+            ),
+        ),
+        telemetry=GlassBoxTelemetryBlock(
+            trace_id="t-chip",
+            total_latency_ms=5.0,
+            prompt_tokens=0,
+            completion_tokens=0,
+            concept_sets=csets,
+            cohort_state=cohort,
+            sql_receipts=(rcpt,) if has_cohort else (),
+        ),
+    )
+
+
+def test_pr2_shape_aware_chips_line_list_caveats_and_fresh_export_lifecycle(demo_server) -> None:
+    """PR #2: Shape-aware chips, non-suppressible line-list/truncation caveats, & fresh exports."""
+    # 1. Unit checks for derive_follow_up_chips across every shape
+    kpi_env = _make_chip_test_envelope(
+        render_mode=VisualRenderMode.KPI_CARD,
+        preview_rows=({"cohort_label": "Active", "patient_count": 819},),
+    )
+    assert [c.label for c in derive_follow_up_chips(kpi_env)] == [
+        "Show volume over time",
+        "Break down by age band",
+        "Break down by clinic",
+        "Patient list for chart review",
+    ]
+    kpi_chart_routing = IntentRoutingDecision(
+        operation=ConversationalOperation.CHART_REQUEST,
+        analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+        confidence=0.98,
+        routing_rationale="chart guidance",
+    )
+    assert [c.label for c in derive_follow_up_chips(kpi_env, routing=kpi_chart_routing)] == [
+        "Show volume over time",
+        "Break down by age band",
+        "Break down by sex",
+        "Break down by clinic",
+    ]
+
+    for dim, col, suppressed in (
+        ("gender_name", "gender_name", "Break down by sex"),
+        ("age_band", "age_band", "Break down by age band"),
+        ("care_site", "care_site_name", "Break down by clinic"),
+    ):
+        bd_env = _make_chip_test_envelope(
+            render_mode=VisualRenderMode.PLOTLY_CHART,
+            preview_rows=({col: "A", "patient_count": 100},),
+        )
+        bd_routing = IntentRoutingDecision(
+            operation=ConversationalOperation.ADD_BREAKDOWN,
+            analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+            confidence=0.97,
+            routing_rationale="breakdown",
+            breakdown_dimensions=(dim,),
+        )
+        bd_plan = AnalyticalQueryPlan(
+            plan_mode=PlanMode.DEMOGRAPHIC_BREAKDOWN,
+            analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+            target_tables=("analytics_mart.mart_patient_summary",),
+            enforced_row_limit=5000,
+        )
+        labels = [
+            c.label for c in derive_follow_up_chips(bd_env, query_plan=bd_plan, routing=bd_routing)
+        ]
+        assert suppressed not in labels
+        assert labels[-1] == "Patient list for chart review"
+
+    trend_env = _make_chip_test_envelope(
+        render_mode=VisualRenderMode.PLOTLY_CHART,
+        preview_rows=({"year_month": "2024-01", "patient_count": 20},),
+        granularity=TemporalGranularity.MONTH,
+    )
+    trend_plan = AnalyticalQueryPlan(
+        plan_mode=PlanMode.TEMPORAL_TREND,
+        analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+        target_tables=("analytics_mart.mart_conditions",),
+        enforced_row_limit=5000,
+    )
+    trend_labels = [c.label for c in derive_follow_up_chips(trend_env, query_plan=trend_plan)]
+    assert "Show volume over time" not in trend_labels
+    assert trend_labels == [
+        "Break down by age band",
+        "Break down by clinic",
+        "Break down by sex",
+        "Patient list for chart review",
+    ]
+
+    ll_env = _make_chip_test_envelope(render_mode=VisualRenderMode.TABLE_ONLY)
+    ll_plan = AnalyticalQueryPlan(
+        plan_mode=PlanMode.COHORT_LINE_LIST,
+        analytical_tier=AnalyticalTier.TIER_1_DESCRIPTIVE,
+        target_tables=("analytics_mart.mart_patient_summary",),
+        enforced_row_limit=5000,
+    )
+    assert [c.label for c in derive_follow_up_chips(ll_env, query_plan=ll_plan)] == [
+        "Export line list to Excel",
+        "Show volume over time",
+        "Break down by clinic",
+        "Break down by age band",
+    ]
+
+    cmp_sc_env = _make_chip_test_envelope(
+        status=ResponseStatus.SUCCESS_WITH_CAVEATS,
+        render_mode=VisualRenderMode.PLOTLY_CHART,
+        with_arm=True,
+        stats=(
+            StatisticalComputeResult(
+                compute_id="stat-sc",
+                query_hash=_success_receipt(
+                    receipt_id="r", sql_text="SELECT 1;", tables=("analytics_mart.t",), row_count=2
+                ).query_hash,
+                test_family=StatTestFamily.MANN_WHITNEY_U,
+                parametric_assumption_rationale="Small cell",
+                group_summaries=(
+                    GroupSummaryStats(group_label="Metformin", n=50, median=7.1, iqr=0.8),
+                    GroupSummaryStats(group_label="Insulin", n=6, median=8.0, iqr=0.9),
+                ),
+                guardrails=(StatGuardrail.SMALL_CELL_BLOCKED,),
+            ),
+        ),
+    )
+    assert derive_follow_up_chips(cmp_sc_env)[0].label == "Broaden cohort to clear small-cell block"
+    assert (
+        derive_follow_up_chips(cmp_sc_env)[0].query
+        == "Compare HbA1c between Type 2 diabetes patients taking metformin vs insulin"
+    )
+
+    amb_empty_env = _make_chip_test_envelope(
+        status=ResponseStatus.AMBIGUOUS_CLARIFICATION,
+        render_mode=VisualRenderMode.EMPTY_STATE,
+        has_cohort=False,
+    )
+    assert len(derive_follow_up_chips(amb_empty_env)) == 4
+    amb_span_env = _make_chip_test_envelope(
+        status=ResponseStatus.AMBIGUOUS_CLARIFICATION,
+        render_mode=VisualRenderMode.EMPTY_STATE,
+        has_cohort=False,
+        csets=(
+            ConceptSetContract(
+                concept_set_id="cs-amb",
+                entity_span="potassium",
+                confidence_band=ConfidenceBand.AMBIGUOUS,
+                concepts=(
+                    GroundedConceptItem(
+                        concept_id=3023103,
+                        vocabulary_id="LOINC",
+                        domain_id=OMOPDomain.MEASUREMENT,
+                        standard_concept="S",
+                        concept_name="Potassium [Moles/volume] in Serum or Plasma",
+                        include_descendants=True,
+                        include_mapped=False,
+                        is_excluded=False,
+                    ),
+                ),
+                resolved_descendant_count=1,
+                matched_distinct_person_count=100,
+                unit_homogeneity_flag=True,
+            ),
+        ),
+    )
+    assert derive_follow_up_chips(amb_span_env)[0].label == "Specify diagnosis for potassium"
+
+    # 2. Line-list governance, small-cohort, and truncation caveats + Excel Tab 2 propagation
+    cav_env = _make_chip_test_envelope(
+        status=ResponseStatus.SUCCESS_WITH_CAVEATS,
+        render_mode=VisualRenderMode.TABLE_ONLY,
+        preview_rows=({"person_id": 1001, "gender_name": "Female"},),
+        truncated=True,
+        row_count_for_profile=5000,
+        banners=(
+            "Patient-level chart-review line list (synthetic Synthea cohort): verify institutional "
+            "IRB and PHI/HIPAA governance approvals before exporting or sharing real EHR patient "
+            "identifiers.",
+            "Small-cohort patient-level list (n < 10): exercise heightened privacy and IRB review "
+            "before exporting.",
+        ),
+    )
+    cavs = build_presented_caveats(cav_env)
+    cav_ids = {c.raw_id: c for c in cavs}
+    assert "LINE_LIST_GOVERNANCE" in cav_ids
+    assert cav_ids["LINE_LIST_SMALL_COHORT"].severity == "critical"
+    assert cav_ids["ROW_LIMIT_TRUNCATED"].severity == "warning"
+
+    rec_cav = StoredTurnRecord(
+        session_id="s-cav-xlsx",
+        turn_seq=1,
+        c5_state_version=1,
+        parent_c5_version=None,
+        advances_c5_state=True,
+        turn_index=0,
+        user_query="Give me a spreadsheet for chart review",
+        created_at="2026-12-04T00:00:00Z",
+        response_envelope=cav_env,
+        tabular_result=TabularResultSet(
+            column_names=("person_id", "gender_name"),
+            column_pg_types=("integer", "text"),
+            rows=((1001, "Female"),),
+            row_count=1,
+            enforced_row_limit=5000,
+            truncated=True,
+        ),
+    )
+    _, xlsx_cav_bytes = build_turn_xlsx(rec_cav, manifest_id=FROZEN_MANIFEST_ID)
+    with zipfile.ZipFile(io.BytesIO(xlsx_cav_bytes), "r") as zf:
+        s2_text = zf.read("xl/worksheets/sheet2.xml").decode("utf-8")
+        assert "LINE_LIST_GOVERNANCE" in s2_text
+        assert "LINE_LIST_SMALL_COHORT" in s2_text
+        assert "ROW_LIMIT_TRUNCATED" in s2_text
+
+    # 3. End-to-end HTTP --mode demo workflow
+    base_url, _, _, _ = demo_server
+    sid = "sess-pr2-demo"
+
+    st, _, raw = _http_call(
+        base_url,
+        f"/api/sessions/{sid}/turns",
+        method="POST",
+        body={"user_query": "How many patients have Type 2 diabetes?"},
+    )
+    assert st == 200
+    t1 = json.loads(raw)
+    assert [c["label"] for c in t1["follow_up_chips"]] == [
+        "Show volume over time",
+        "Break down by age band",
+        "Break down by clinic",
+        "Patient list for chart review",
+    ]
+    assert t1["requested_export_format"] is None
+
+    st, _, raw = _http_call(
+        base_url,
+        f"/api/sessions/{sid}/turns",
+        method="POST",
+        body={"user_query": "Make a chart of this"},
+    )
+    assert st == 200
+    t2 = json.loads(raw)
+    assert t2["advances_c5_state"] is False
+    assert t2["c9"]["visual"]["render_mode"] == "KPI_CARD"
+    assert [c["label"] for c in t2["follow_up_chips"]] == [
+        "Show volume over time",
+        "Break down by age band",
+        "Break down by sex",
+        "Break down by clinic",
+    ]
+    assert t2["requested_export_format"] is None
+    st_x2, _, _ = _http_call(base_url, f"/api/sessions/{sid}/turns/{t2['turn_seq']}/export.xlsx")
+    assert st_x2 == 200
+
+    st, _, raw = _http_call(
+        base_url,
+        f"/api/sessions/{sid}/turns",
+        method="POST",
+        body={"user_query": "Break down the current cohort by clinic"},
+    )
+    assert st == 200
+    t3 = json.loads(raw)
+    assert t3["advances_c5_state"] is True
+    assert t3["c9"]["visual"]["render_mode"] == "PLOTLY_CHART"
+    assert "care_site_name" in t3["c9"]["structured_evidence"]["preview_rows"][0]
+    assert all(c["label"] != "Break down by clinic" for c in t3["follow_up_chips"])
+
+    st, _, raw = _http_call(
+        base_url,
+        f"/api/sessions/{sid}/turns",
+        method="POST",
+        body={"user_query": "Give me a patient-level line list for chart review"},
+    )
+    assert st == 200
+    t4 = json.loads(raw)
+    assert t4["advances_c5_state"] is True
+    assert t4["c9"]["visual"]["render_mode"] == "TABLE_ONLY"
+    assert any(c["raw_id"] == "LINE_LIST_GOVERNANCE" for c in t4["presented_caveats"])
+
+    # Fresh-turn export signal vs historical inspection
+    st, _, raw = _http_call(
+        base_url,
+        f"/api/sessions/{sid}/turns",
+        method="POST",
+        body={"user_query": "Export this table to Excel"},
+    )
+    assert st == 200
+    t5 = json.loads(raw)
+    assert t5["advances_c5_state"] is False
+    assert t5["requested_export_format"] == "xlsx"
+    assert t5["tier3"]["has_full_csv"] is True
+    st_x5, _, _ = _http_call(base_url, f"/api/sessions/{sid}/turns/{t5['turn_seq']}/export.xlsx")
+    assert st_x5 == 200
+    st_c5, _, _ = _http_call(
+        base_url, f"/api/sessions/{sid}/turns/{t5['turn_seq']}/export.csv?scope=full"
+    )
+    assert st_c5 == 200
+    st_get5, _, raw_get5 = _http_call(base_url, f"/api/sessions/{sid}/turns/{t5['turn_seq']}")
+    assert st_get5 == 200
+    assert json.loads(raw_get5)["requested_export_format"] is None
+
+    st, _, raw = _http_call(
+        base_url,
+        f"/api/sessions/{sid}/turns",
+        method="POST",
+        body={"user_query": "Export this table to CSV"},
+    )
+    assert st == 200
+    t6 = json.loads(raw)
+    assert t6["requested_export_format"] == "csv"
+    st_get6, _, raw_get6 = _http_call(base_url, f"/api/sessions/{sid}/turns/{t6['turn_seq']}")
+    assert st_get6 == 200
+    assert json.loads(raw_get6)["requested_export_format"] is None
+
+    # Empty session + post-first-turn ABSTAIN/ZERO_COHORT -> zero 404 auto-download
+    for idx, setup_q in enumerate((None, "What is the hospital CEO salary budget?", "Ebola?"), 1):
+        esid = f"sess-pr2-empty-{idx}"
+        if setup_q is not None:
+            _http_call(
+                base_url,
+                f"/api/sessions/{esid}/turns",
+                method="POST",
+                body={"user_query": setup_q},
+            )
+        for q_ro in ("Export this table to Excel", "Make a chart of this"):
+            st_e, _, raw_e = _http_call(
+                base_url,
+                f"/api/sessions/{esid}/turns",
+                method="POST",
+                body={"user_query": q_ro},
+            )
+            assert st_e == 200
+            pe = json.loads(raw_e)
+            assert pe["c9"]["visual"]["render_mode"] == "EMPTY_STATE"
+            assert pe["requested_export_format"] is None
+            assert pe["tier3"]["has_full_csv"] is False
+
+    # 4. HIGH-01, MEDIUM-01, & MEDIUM-03 end-to-end --mode demo API regressions
+    # HIGH-01: Small-cell broaden chip succeeds with 2 arms & no SMALL_CELL_BLOCKED
+    st_sc, _, raw_sc = _http_call(
+        base_url,
+        "/api/sessions/sess-pr2-broaden/turns",
+        method="POST",
+        body={
+            "user_query": (
+                "Compare HbA1c between metformin and rare sulfonylurea subgroup (small-cell check)."
+            )
+        },
+    )
+    assert st_sc == 200
+    sc_payload = json.loads(raw_sc)
+    broaden_chip = sc_payload["follow_up_chips"][0]
+    assert broaden_chip["label"] == "Broaden cohort to clear small-cell block"
+    st_br, _, raw_br = _http_call(
+        base_url,
+        "/api/sessions/sess-pr2-broaden/turns",
+        method="POST",
+        body={"user_query": broaden_chip["query"]},
+    )
+    assert st_br == 200
+    br_payload = json.loads(raw_br)
+    assert br_payload["c9"]["status"] in ("SUCCESS", "SUCCESS_WITH_CAVEATS")
+    assert [
+        a["label"] for a in br_payload["c9"]["telemetry"]["cohort_state"]["comparison_arms"]
+    ] == [
+        "Metformin",
+        "Insulin",
+    ]
+    assert (
+        "SMALL_CELL_BLOCKED"
+        not in br_payload["c9"]["structured_evidence"]["statistical_results"][0]["guardrails"]
+    )
+
+    # MEDIUM-01: "Export this table as a spreadsheet" / "Export line list to Excel" -> EXPORT
+    for q_exp in ("Export this table as a spreadsheet", "Export line list to Excel"):
+        st_ex, _, raw_ex = _http_call(
+            base_url,
+            f"/api/sessions/{sid}/turns",
+            method="POST",
+            body={"user_query": q_exp},
+        )
+        assert st_ex == 200
+        ex_p = json.loads(raw_ex)
+        assert ex_p["advances_c5_state"] is False
+        assert ex_p["requested_export_format"] == "xlsx"
+
+    # MEDIUM-03: Check hypertension by clinic -> Show volume over time -> Break down by sex
+    sid_htn = "sess-pr2-htn-chain"
+    st_h1, _, raw_h1 = _http_call(
+        base_url,
+        f"/api/sessions/{sid_htn}/turns",
+        method="POST",
+        body={"user_query": "Show essential hypertension patients broken down by clinic"},
+    )
+    assert st_h1 == 200
+    h1 = json.loads(raw_h1)
+    assert (
+        "hypertension"
+        in h1["c9"]["telemetry"]["cohort_state"]["inclusion_criteria"][0]["label"].casefold()
+    )
+
+    st_h2, _, raw_h2 = _http_call(
+        base_url,
+        f"/api/sessions/{sid_htn}/turns",
+        method="POST",
+        body={"user_query": "Show volume over time"},
+    )
+    assert st_h2 == 200
+    h2 = json.loads(raw_h2)
+    assert h2["tier2"]["routing"]["operation"] == "ADD_BREAKDOWN"
+    assert (
+        "hypertension"
+        in h2["c9"]["telemetry"]["cohort_state"]["inclusion_criteria"][0]["label"].casefold()
+    )
+
+    st_h3, _, raw_h3 = _http_call(
+        base_url,
+        f"/api/sessions/{sid_htn}/turns",
+        method="POST",
+        body={"user_query": "Break down by sex"},
+    )
+    assert st_h3 == 200
+    h3 = json.loads(raw_h3)
+    assert (
+        "hypertension"
+        in h3["c9"]["telemetry"]["cohort_state"]["inclusion_criteria"][0]["label"].casefold()
     )

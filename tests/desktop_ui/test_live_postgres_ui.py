@@ -8,6 +8,7 @@ import json
 import threading
 import urllib.error
 import urllib.request
+import zipfile
 from typing import Any
 
 import pytest
@@ -181,16 +182,18 @@ def test_live_pg18_desktop_ui_all_six_tiers_undo_and_csv(live_ui_server) -> None
     assert st == 200
     p1 = json.loads(raw_p1)
     assert p1["turn_seq"] == 1 and p1["c5_state_version"] == 1
-    explain_chip = next(
-        c for c in p1["follow_up_chips"] if c["label"] == "Explain prior query provenance"
-    )
-    assert explain_chip["query"] == "Explain the prior query and concept mapping."
+    assert [c["label"] for c in p1["follow_up_chips"]] == [
+        "Show volume over time",
+        "Break down by age band",
+        "Break down by clinic",
+        "Patient list for chart review",
+    ]
 
     st_exp, _, raw_exp = _http_call(
         base_url,
         f"/api/sessions/{sid_t4}/turns",
         method="POST",
-        body={"user_query": explain_chip["query"]},
+        body={"user_query": "Explain the prior query and concept mapping."},
     )
     assert st_exp == 200
     exp_p = json.loads(raw_exp)
@@ -351,3 +354,112 @@ def test_live_pg18_desktop_ui_all_six_tiers_undo_and_csv(live_ui_server) -> None
     run_dir.mkdir(exist_ok=True)
     st_ho, _, _ = _http_call(base_url, "/api/m6/runs/dummy-run?c10_file=holdout_cold.jsonl")
     assert st_ho == 403
+
+
+@pytest.mark.postgres
+def test_live_pg18_pr2_followups_line_list_and_export_lifecycle(live_ui_server) -> None:
+    """PR #2 live PG18 UI workflows: clinic breakdown, line list, fresh export, & KPI guidance."""
+    base_url, _ = live_ui_server
+
+    # 1. T1 KPI -> Clinic Breakdown -> COHORT_LINE_LIST -> EXPORT_REQUEST
+    sid = "live-pr2-workflow"
+    st, _, raw = _http_call(
+        base_url,
+        f"/api/sessions/{sid}/turns",
+        method="POST",
+        body={"user_query": "How many Type 2 diabetes patients are there?"},
+    )
+    assert st == 200
+    t1 = json.loads(raw)
+    assert t1["c9"]["visual"]["render_mode"] == "KPI_CARD"
+    assert t1["requested_export_format"] is None
+
+    st, _, raw = _http_call(
+        base_url,
+        f"/api/sessions/{sid}/turns",
+        method="POST",
+        body={"user_query": "Break down the current cohort by clinic"},
+    )
+    assert st == 200
+    t2 = json.loads(raw)
+    assert t2["advances_c5_state"] is True
+    assert t2["c9"]["visual"]["render_mode"] == "PLOTLY_CHART"
+    assert "care_site_name" in t2["c9"]["structured_evidence"]["preview_rows"][0]
+
+    st, _, raw = _http_call(
+        base_url,
+        f"/api/sessions/{sid}/turns",
+        method="POST",
+        body={"user_query": "Give me a spreadsheet for chart review"},
+    )
+    assert st == 200
+    t3 = json.loads(raw)
+    assert t3["advances_c5_state"] is True
+    assert t3["c9"]["visual"]["render_mode"] == "TABLE_ONLY"
+    assert any(c["raw_id"] == "LINE_LIST_GOVERNANCE" for c in t3["presented_caveats"])
+
+    st_x3, _, x3_bytes = _http_call(
+        base_url, f"/api/sessions/{sid}/turns/{t3['turn_seq']}/export.xlsx"
+    )
+    assert st_x3 == 200
+    with zipfile.ZipFile(io.BytesIO(x3_bytes), "r") as zf:
+        s1_text = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        s2_text = zf.read("xl/worksheets/sheet2.xml").decode("utf-8")
+        assert "person_id" in s1_text
+        assert "LINE_LIST_GOVERNANCE" in s2_text
+
+    st, _, raw = _http_call(
+        base_url,
+        f"/api/sessions/{sid}/turns",
+        method="POST",
+        body={"user_query": "Export this table to Excel"},
+    )
+    assert st == 200
+    t4 = json.loads(raw)
+    assert t4["advances_c5_state"] is False
+    assert t4["requested_export_format"] == "xlsx"
+    assert t4["tier3"]["has_full_csv"] is True
+    st_x4, _, _ = _http_call(base_url, f"/api/sessions/{sid}/turns/{t4['turn_seq']}/export.xlsx")
+    assert st_x4 == 200
+    st_get4, _, raw_get4 = _http_call(base_url, f"/api/sessions/{sid}/turns/{t4['turn_seq']}")
+    assert st_get4 == 200
+    assert json.loads(raw_get4)["requested_export_format"] is None
+
+    # 2. KPI CHART_REQUEST preserves KPI_CARD + 4 chartable pivots
+    sid_chart = "live-pr2-chart-kpi"
+    st_c1, _, _ = _http_call(
+        base_url,
+        f"/api/sessions/{sid_chart}/turns",
+        method="POST",
+        body={"user_query": "How many patients have asthma?"},
+    )
+    assert st_c1 == 200
+    st_c2, _, raw_c2 = _http_call(
+        base_url,
+        f"/api/sessions/{sid_chart}/turns",
+        method="POST",
+        body={"user_query": "Make a chart of this"},
+    )
+    assert st_c2 == 200
+    c2 = json.loads(raw_c2)
+    assert c2["advances_c5_state"] is False
+    assert c2["c9"]["visual"]["render_mode"] == "KPI_CARD"
+    assert [c["label"] for c in c2["follow_up_chips"]] == [
+        "Show volume over time",
+        "Break down by age band",
+        "Break down by sex",
+        "Break down by clinic",
+    ]
+
+    # 3. Empty-session export request -> AMBIGUOUS_CLARIFICATION + EMPTY_STATE + no download
+    st_e, _, raw_e = _http_call(
+        base_url,
+        "/api/sessions/live-pr2-empty/turns",
+        method="POST",
+        body={"user_query": "Export this table to Excel"},
+    )
+    assert st_e == 200
+    pe = json.loads(raw_e)
+    assert pe["c9"]["status"] == "AMBIGUOUS_CLARIFICATION"
+    assert pe["c9"]["visual"]["render_mode"] == "EMPTY_STATE"
+    assert pe["requested_export_format"] is None

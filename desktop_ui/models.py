@@ -22,13 +22,16 @@ from engine.contracts import (
     StatGuardrail,
     StrictContractModel,
     StrictFiniteFloat,
+    TemporalGranularity,
     TriModalResponseEnvelope,
     VisualRenderMode,
 )
 from engine.orchestrator import (
     AnalyticalQueryPlan,
     AttemptDiagnostic,
+    ConversationalOperation,
     IntentRoutingDecision,
+    PlanMode,
 )
 
 
@@ -138,6 +141,7 @@ class TurnViewPayload(StrictContractModel):
     follow_up_chips: tuple[FollowUpChip, ...] = ()
     tier2: Tier2Payload
     tier3: Tier3Payload
+    requested_export_format: Literal["xlsx", "csv"] | None = None
 
 
 class SessionSummary(StrictContractModel):
@@ -327,8 +331,13 @@ def build_logic_summary(
     return " ".join(parts)
 
 
-def derive_follow_up_chips(envelope: TriModalResponseEnvelope) -> tuple[FollowUpChip, ...]:
-    """Derive 2-4 context-aware clinical follow-up chips strictly from C9 state."""
+def derive_follow_up_chips(
+    envelope: TriModalResponseEnvelope,
+    *,
+    query_plan: AnalyticalQueryPlan | None = None,
+    routing: IntentRoutingDecision | None = None,
+) -> tuple[FollowUpChip, ...]:
+    """Derive 2-4 shape-aware clinical follow-up chips strictly from C9/routing/plan state."""
     status = envelope.status
     cohort = envelope.telemetry.cohort_state
     csets = envelope.telemetry.concept_sets
@@ -358,61 +367,255 @@ def derive_follow_up_chips(envelope: TriModalResponseEnvelope) -> tuple[FollowUp
             ),
         )
 
-    if (
-        status == ResponseStatus.AMBIGUOUS_CLARIFICATION
-        and csets
-        and csets[0].confidence_band == ConfidenceBand.AMBIGUOUS
-    ):
-        span = csets[0].entity_span
+    starter_exploration = (
+        FollowUpChip(
+            label="Explore Type 2 diabetes cohort",
+            query="How many patients have Type 2 diabetes?",
+        ),
+        FollowUpChip(
+            label="Check hypertension by clinic",
+            query="Show essential hypertension patients broken down by clinic",
+        ),
+        FollowUpChip(
+            label="Show monthly diabetes trends",
+            query="Show the monthly trend of type 2 diabetes mellitus since 2020",
+        ),
+        FollowUpChip(
+            label="Compare metformin vs lisinopril",
+            query="Compare HbA1c between patients taking metformin vs lisinopril",
+        ),
+    )
+
+    if status == ResponseStatus.AMBIGUOUS_CLARIFICATION:
+        if csets and csets[0].confidence_band == ConfidenceBand.AMBIGUOUS:
+            span = csets[0].entity_span
+            return (
+                FollowUpChip(
+                    label=f"Specify diagnosis for {span}",
+                    query=f"Show patients with diagnosed {span} condition.",
+                ),
+                FollowUpChip(
+                    label=f"Specify lab measurement for {span}",
+                    query=f"Show numeric {span} laboratory measurement trends.",
+                ),
+            )
+        return starter_exploration
+
+    if cohort is None:
+        return starter_exploration
+
+    plan_mode = query_plan.plan_mode if query_plan is not None else None
+    op = routing.operation if routing is not None else None
+    active_dims = {
+        d.casefold() for d in (routing.breakdown_dimensions if routing is not None else ())
+    }
+    preview_rows = envelope.structured_evidence.preview_rows
+    active_cols: set[str] = set(preview_rows[0].keys()) if preview_rows else set()
+    df_profile = envelope.structured_evidence.dataframe_profile
+    if df_profile is not None:
+        active_cols.update(c.name for c in df_profile.columns)
+    active_cols_cf = {c.casefold() for c in active_cols}
+
+    is_temporal = (
+        plan_mode == PlanMode.TEMPORAL_TREND
+        or cohort.active_granularity != TemporalGranularity.NONE
+        or bool(active_cols_cf & {"year_month", "period_start", "year", "quarter"})
+    )
+    is_sex = bool(active_dims & {"gender", "gender_name", "sex"}) or bool(
+        active_cols_cf & {"gender_name", "sex"}
+    )
+    is_age = bool(active_dims & {"age_band"}) or ("age_band" in active_cols_cf)
+    is_clinic = bool(active_dims & {"care_site", "care_site_name", "clinic"}) or (
+        "care_site_name" in active_cols_cf
+    )
+
+    # Shape 1: COHORT_LINE_LIST
+    if plan_mode == PlanMode.COHORT_LINE_LIST:
+        if op == ConversationalOperation.EXPORT_REQUEST:
+            return (
+                FollowUpChip(
+                    label="Show volume over time",
+                    query="Show volume over time for this cohort",
+                ),
+                FollowUpChip(
+                    label="Break down by clinic",
+                    query="Break down the current cohort by clinic",
+                ),
+                FollowUpChip(
+                    label="Break down by age band",
+                    query="Break down the current cohort by age band",
+                ),
+                FollowUpChip(
+                    label="Break down by sex",
+                    query="Break down the current cohort by sex",
+                ),
+            )
         return (
             FollowUpChip(
-                label=f"Specify diagnosis for {span}",
-                query=f"Show patients with diagnosed {span} condition.",
+                label="Export line list to Excel",
+                query="Export this table to Excel",
             ),
             FollowUpChip(
-                label=f"Specify lab measurement for {span}",
-                query=f"Show numeric {span} laboratory measurement trends.",
+                label="Show volume over time",
+                query="Show volume over time for this cohort",
+            ),
+            FollowUpChip(
+                label="Break down by clinic",
+                query="Break down the current cohort by clinic",
+            ),
+            FollowUpChip(
+                label="Break down by age band",
+                query="Break down the current cohort by age band",
             ),
         )
 
-    chips: list[FollowUpChip] = []
-    if cohort is not None:
-        demo = cohort.base_population.demographics
-        if demo.min_age is None and demo.max_age is None:
-            chips.append(
+    # Shape 2: COMPARE_ARMS / CATEGORICAL_CONTINGENCY
+    if cohort.comparison_arms or plan_mode in (
+        PlanMode.COMPARE_ARMS_EXTRACT,
+        PlanMode.CATEGORICAL_CONTINGENCY_EXTRACT,
+    ):
+        if any(StatGuardrail.SMALL_CELL_BLOCKED in s.guardrails for s in stats):
+            return (
                 FollowUpChip(
-                    label="Filter ages 50–75",
-                    query="Restrict to patients aged 50 to 75",
+                    label="Broaden cohort to clear small-cell block",
+                    query=(
+                        "Compare HbA1c between Type 2 diabetes patients taking metformin vs insulin"
+                    ),
+                ),
+                FollowUpChip(
+                    label="Patient list for chart review",
+                    query="Give me a patient-level line list for chart review",
+                ),
+                FollowUpChip(
+                    label="Export table to Excel",
+                    query="Export this table to Excel",
+                ),
+                FollowUpChip(
+                    label="Explain prior query provenance",
+                    query="Explain the prior query and concept mapping.",
+                ),
+            )
+        return (
+            FollowUpChip(
+                label="Patient list for chart review",
+                query="Give me a patient-level line list for chart review",
+            ),
+            FollowUpChip(
+                label="Break down by clinic",
+                query="Break down the current cohort by clinic",
+            ),
+            FollowUpChip(
+                label="Export table to Excel",
+                query="Export this table to Excel",
+            ),
+            FollowUpChip(
+                label="Explain prior query provenance",
+                query="Explain the prior query and concept mapping.",
+            ),
+        )
+
+    # Shape 3: 1-row KPI / KPI Chart Guidance
+    if envelope.visual.render_mode == VisualRenderMode.KPI_CARD:
+        if op == ConversationalOperation.CHART_REQUEST:
+            return (
+                FollowUpChip(
+                    label="Show volume over time",
+                    query="Show volume over time for this cohort",
+                ),
+                FollowUpChip(
+                    label="Break down by age band",
+                    query="Break down the current cohort by age band",
+                ),
+                FollowUpChip(
+                    label="Break down by sex",
+                    query="Break down the current cohort by sex",
+                ),
+                FollowUpChip(
+                    label="Break down by clinic",
+                    query="Break down the current cohort by clinic",
+                ),
+            )
+        return (
+            FollowUpChip(
+                label="Show volume over time",
+                query="Show volume over time for this cohort",
+            ),
+            FollowUpChip(
+                label="Break down by age band",
+                query="Break down the current cohort by age band",
+            ),
+            FollowUpChip(
+                label="Break down by clinic",
+                query="Break down the current cohort by clinic",
+            ),
+            FollowUpChip(
+                label="Patient list for chart review",
+                query="Give me a patient-level line list for chart review",
+            ),
+        )
+
+    # Shape 4: Breakdown / Temporal Trend / Chart (suppress already-active dimensions)
+    if (
+        plan_mode in (PlanMode.DEMOGRAPHIC_BREAKDOWN, PlanMode.TEMPORAL_TREND)
+        or envelope.visual.render_mode == VisualRenderMode.PLOTLY_CHART
+    ):
+        pivots: list[FollowUpChip] = []
+        if not is_temporal:
+            pivots.append(
+                FollowUpChip(
+                    label="Show volume over time",
+                    query="Show volume over time for this cohort",
                 )
             )
-        if not cohort.exclusion_criteria:
-            chips.append(
+        if not is_age:
+            pivots.append(
                 FollowUpChip(
-                    label="Exclude CKD patients",
-                    query="Exclude patients with chronic kidney disease",
+                    label="Break down by age band",
+                    query="Break down the current cohort by age band",
                 )
             )
-        if not cohort.comparison_arms:
-            chips.append(
+        if not is_clinic:
+            pivots.append(
+                FollowUpChip(
+                    label="Break down by clinic",
+                    query="Break down the current cohort by clinic",
+                )
+            )
+        if not is_sex:
+            pivots.append(
                 FollowUpChip(
                     label="Break down by sex",
                     query="Break down the current cohort by sex",
                 )
             )
-        elif any(StatGuardrail.SMALL_CELL_BLOCKED in s.guardrails for s in stats):
-            chips.append(
-                FollowUpChip(
-                    label="Broaden cohort to clear small-cell block",
-                    query="Compare metformin vs insulin HbA1c in Type 2 diabetes patients",
-                )
-            )
-    chips.append(
+        selected = [
+            *pivots[:3],
+            FollowUpChip(
+                label="Patient list for chart review",
+                query="Give me a patient-level line list for chart review",
+            ),
+        ]
+        return tuple(selected[:4])
+
+    # Fallback (e.g., EXPLAIN_PRIOR or other active-cohort TABLE_ONLY/EMPTY_STATE turns)
+    return (
         FollowUpChip(
-            label="Explain prior query provenance",
-            query="Explain the prior query and concept mapping.",
-        )
+            label="Show volume over time",
+            query="Show volume over time for this cohort",
+        ),
+        FollowUpChip(
+            label="Break down by clinic",
+            query="Break down the current cohort by clinic",
+        ),
+        FollowUpChip(
+            label="Patient list for chart review",
+            query="Give me a patient-level line list for chart review",
+        ),
+        FollowUpChip(
+            label="Export table to Excel",
+            query="Export this table to Excel",
+        ),
     )
-    return tuple(chips[:4])
 
 
 __all__ = [

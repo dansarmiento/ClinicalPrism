@@ -67,7 +67,7 @@ from engine.presentation import (
     assemble_trimodal_response,
 )
 from engine.terminology import ConceptResolver, TerminologyConfig, load_environment_manifest
-from engine.terminology.config import MANIFESTS_DIR
+from engine.terminology.config import MANIFESTS_DIR, TerminologyDatabaseConfig
 
 DEFAULT_DQ_AUDIT_PATH = MANIFESTS_DIR / "dq_audit_summary.json"
 
@@ -296,7 +296,13 @@ class ClinicalPrismOrchestrator:
         if self._resolver is None:
             self._resolver = ConceptResolver(
                 manifest=load_environment_manifest(),
-                config=TerminologyConfig(),
+                config=TerminologyConfig(
+                    db=TerminologyDatabaseConfig(
+                        host=self._config.db.host,
+                        port=self._config.db.port,
+                        dbname=self._config.db.dbname,
+                    )
+                ),
                 local_files_only=self._local_files_only,
             )
         return self._resolver
@@ -477,6 +483,97 @@ class ClinicalPrismOrchestrator:
                 response_envelope=synced_envelope,
             )
 
+        # CHART_REQUEST / EXPORT_REQUEST read-only fast path (zero SQL, non-advancing)
+        if (
+            directive.routing.operation
+            in (ConversationalOperation.CHART_REQUEST, ConversationalOperation.EXPORT_REQUEST)
+            and s2_res.prior_snapshot_for_readonly is not None
+            and s2_res.prior_snapshot_for_readonly.tabular_result is not None
+        ):
+            prior_snap = s2_res.prior_snapshot_for_readonly
+            prior_tab = prior_snap.tabular_result
+            assert prior_tab is not None
+            is_export = directive.routing.operation == ConversationalOperation.EXPORT_REQUEST
+            export_fmt = directive.requested_export_format if is_export else None
+            s6_start = time.perf_counter()
+            dq_caveats = _select_relevant_dq_caveats(
+                self._dq_summary, prior_snap.concept_sets, prior_snap.sql_receipts
+            )
+            base_status = (
+                ResponseStatus.SUCCESS_WITH_CAVEATS if dq_caveats else ResponseStatus.SUCCESS
+            )
+            pres_res = assemble_trimodal_response(
+                PresentationRequest(
+                    response_id=f"resp-{trace_id}",
+                    trace_id=trace_id,
+                    session_id=request.session_id,
+                    turn_index=request.turn_index,
+                    user_query=request.user_query,
+                    status=base_status,
+                    column_names=prior_tab.column_names,
+                    rows=prior_tab.rows,
+                    truncated=prior_tab.truncated,
+                    enforced_row_limit=prior_tab.enforced_row_limit,
+                    concept_sets=prior_snap.concept_sets,
+                    cohort_state=prior_snap.cohort_state,
+                    sql_receipts=prior_snap.sql_receipts,
+                    statistical_results=prior_snap.statistical_results,
+                    dq_caveats=dq_caveats,
+                    total_latency_ms=round((time.perf_counter() - turn_start) * 1000.0, 3),
+                    prompt_tokens=total_prompt_tokens,
+                    completion_tokens=total_completion_tokens,
+                    plan_mode_hint=(
+                        prior_snap.query_plan.plan_mode.value
+                        if prior_snap.query_plan is not None
+                        else None
+                    ),
+                    readonly_action_kind="export_confirm" if is_export else "chart_guidance",
+                    requested_export_format=export_fmt,
+                    config=self._presentation_config,
+                ),
+                llm_client=self._presentation_llm_client,
+            )
+            s6_ms = round((time.perf_counter() - s6_start) * 1000.0, 3)
+            total_prompt_tokens += pres_res.llm_prompt_tokens
+            total_completion_tokens += pres_res.llm_completion_tokens
+            waterfall.append(
+                StageTelemetryEntry(
+                    stage_name="stage6_handoff",
+                    latency_ms=s6_ms,
+                    prompt_tokens=pres_res.llm_prompt_tokens,
+                    completion_tokens=pres_res.llm_completion_tokens,
+                )
+            )
+            total_ms = round((time.perf_counter() - turn_start) * 1000.0, 3)
+            synced_envelope = pres_res.envelope.model_copy(
+                update={
+                    "telemetry": pres_res.envelope.telemetry.model_copy(
+                        update={"total_latency_ms": total_ms}
+                    )
+                }
+            )
+            return OrchestratorTurnResult(
+                trace_id=trace_id,
+                session_id=request.session_id,
+                turn_index=request.turn_index,
+                status=synced_envelope.status,
+                routing=directive.routing,
+                query_plan=prior_snap.query_plan,
+                cohort_state=prior_snap.cohort_state,
+                concept_sets=prior_snap.concept_sets,
+                sql_receipts=prior_snap.sql_receipts,
+                tabular_result=prior_tab,
+                statistical_results=prior_snap.statistical_results,
+                stage_waterfall=tuple(waterfall),
+                dq_caveat_refs=synced_envelope.telemetry.dq_caveat_refs,
+                total_latency_ms=total_ms,
+                prompt_tokens=total_prompt_tokens,
+                completion_tokens=total_completion_tokens,
+                attempt_diagnostics=prior_snap.attempt_diagnostics,
+                response_envelope=synced_envelope,
+                requested_export_format=export_fmt,
+            )
+
         # Hard Phase 3 Refusal Short-Circuit (AMBIGUOUS / ZERO_COHORT / ABSTAIN -> 0 SQL)
         if s2_res.short_circuit_status is not None or s2_res.cohort_state is None:
             sc_status = s2_res.short_circuit_status or ResponseStatus.EXECUTION_FAILED
@@ -591,13 +688,14 @@ class ClinicalPrismOrchestrator:
             and s2_res.restored_snapshot_for_undo.query_plan is not None
         ):
             orig_plan = s2_res.restored_snapshot_for_undo.query_plan
-            if (
-                not s2_res.restored_snapshot_for_undo.user_query
-                or orig_plan.plan_mode == PlanMode.DEMOGRAPHIC_BREAKDOWN
+            if not s2_res.restored_snapshot_for_undo.user_query or orig_plan.plan_mode in (
+                PlanMode.DEMOGRAPHIC_BREAKDOWN,
+                PlanMode.COHORT_LINE_LIST,
             ):
                 query_plan = query_plan.model_copy(
                     update={
                         "plan_mode": orig_plan.plan_mode,
+                        "enforced_row_limit": orig_plan.enforced_row_limit,
                         "plan_notes": orig_plan.plan_notes,
                         "target_tables": orig_plan.target_tables,
                         "denominator_spine_table": orig_plan.denominator_spine_table,
@@ -821,6 +919,9 @@ class ClinicalPrismOrchestrator:
                     outcome_concept_set=outcome_c4,
                     attempt_diagnostics=gate_outcome.attempts,
                     user_query=effective_plan_query,
+                    tabular_result=gate_outcome.tabular_result,
+                    statistical_results=statistical_results,
+                    render_mode=pres_res.envelope.visual.render_mode,
                 ),
             )
 

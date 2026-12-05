@@ -1777,3 +1777,58 @@ def test_high01_extractor_unseen_probes_condition_on_drug_and_procedures() -> No
             ).inferred_domain
             != OMOPDomain.DRUG
         )
+
+
+def test_pr2_existential_and_clinic_trailing_noise_stripping() -> None:
+    """PR #2: existential and clinic breakdown suffixes are stripped cleanly."""
+    ca_ents = extract_clinical_entities("how many cancer patients are there")
+    assert [e.raw_span for e in ca_ents] == ["cancer"]
+
+    dm_ents = extract_clinical_entities("how many diabetes patients are there in each clinic")
+    assert [e.raw_span for e in dm_ents] == ["diabetes"]
+
+    direct = analyze_entity_span("cancer patients are there")
+    assert direct.raw_span == "cancer"
+    assert direct.canonical_query == "cancer"
+
+    # Acronyms and homonyms remain untouched
+    assert analyze_entity_span("PE").is_homonym_ambiguous is True
+    assert analyze_entity_span("BP").canonical_query == "blood pressure"
+
+
+def test_pr2_grain_level_compounds_do_not_force_measurement_domain() -> None:
+    """HIGH-03: Grain-level compounds never trigger MEASUREMENT while real lab levels do."""
+    for grain_ctx, span in (
+        ("Give me a patient-level line list of cancer patients", "cancer"),
+        ("Export patient-level line list of asthma patients", "asthma"),
+        ("Show person-level extract of cancer patients", "cancer"),
+        ("Pull cohort-level table for asthma patients", "asthma"),
+        ("Generate row-level list of cancer patients", "cancer"),
+        ("Show patient level list of asthma patients", "asthma"),
+        ("Produce visit-level summary for cancer patients", "cancer"),
+    ):
+        ent = analyze_entity_span(span, context_text=grain_ctx)
+        assert ent.inferred_domain != OMOPDomain.MEASUREMENT, grain_ctx
+        assert ent.inferred_domain is None, grain_ctx
+
+    assert (
+        analyze_entity_span(
+            "HbA1c",
+            context_text="What is the average HbA1c level for diabetic patients?",
+        ).inferred_domain
+        == OMOPDomain.MEASUREMENT
+    )
+    assert (
+        analyze_entity_span(
+            "glucose",
+            context_text="Show fasting glucose levels in adults",
+        ).inferred_domain
+        == OMOPDomain.MEASUREMENT
+    )
+    assert (
+        analyze_entity_span(
+            "serum potassium",
+            context_text="Check latest serum potassium level",
+        ).inferred_domain
+        == OMOPDomain.MEASUREMENT
+    )

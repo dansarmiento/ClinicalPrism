@@ -209,7 +209,7 @@ def test_all_manifest_c2_caveats_map_to_plain_english_without_leaking_internals(
 
 
 def test_launch_script_portability_and_safety() -> None:
-    """scripts/launch.sh is executable, portable via BASH_SOURCE, and honors PGHOST/PGPORT."""
+    """scripts/launch.sh validates args/env cleanly and forwards PGHOST/PGPORT to live mode."""
     assert LAUNCH_SCRIPT_PATH.is_file()
     assert os.access(LAUNCH_SCRIPT_PATH, os.X_OK), "scripts/launch.sh must be executable"
     src = LAUNCH_SCRIPT_PATH.read_text(encoding="utf-8")
@@ -217,6 +217,7 @@ def test_launch_script_portability_and_safety() -> None:
     assert "BASH_SOURCE[0]" in src
     assert 'PGHOST="${PGHOST:-127.0.0.1}"' in src
     assert 'PGPORT="${PGPORT:-5432}"' in src
+    assert "export PGHOST PGPORT" in src
     assert 'os.environ["PGHOST"]' in src
     assert 'os.environ["PGPORT"]' in src
     assert "uv run --offline python" in src
@@ -245,8 +246,7 @@ def test_launch_script_portability_and_safety() -> None:
         (["--port", "abc"], {}),
         (["--no-open"], {"PGPORT": "notaport"}),
         (["--no-open"], {"PGPORT": "05432"}),
-        (["--no-open"], {"PGHOST": "10.0.0.5"}),
-        (["--no-open"], {"PGPORT": "5433"}),
+        (["--no-open"], {"PGHOST": "bad host"}),
     ):
         env = dict(os.environ)
         env.update(extra_env)
@@ -258,8 +258,25 @@ def test_launch_script_portability_and_safety() -> None:
             check=False,
         )
         assert bad_proc.returncode == 2, f"Expected exit 2 for {bad_args} {extra_env}"
-        if "PGHOST" in extra_env or extra_env.get("PGPORT") == "5433":
-            assert "127.0.0.1:5432" in bad_proc.stderr
+
+    # Non-default valid PGHOST/PGPORT passes validation, probes target, and exits 1 (no fallback)
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        closed_port = str(sock.getsockname()[1])
+    unreach_env = dict(os.environ)
+    unreach_env.update({"PGHOST": "127.0.0.1", "PGPORT": closed_port})
+    unreach_proc = subprocess.run(
+        [str(LAUNCH_SCRIPT_PATH), "--no-open"],
+        env=unreach_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert unreach_proc.returncode == 1
+    assert f"not reachable at 127.0.0.1:{closed_port}" in unreach_proc.stderr
+    assert "--demo" in unreach_proc.stderr
 
     # --demo remains unaffected by non-default PGHOST/PGPORT
     demo_env = dict(os.environ)
@@ -316,6 +333,20 @@ def test_plotly_theme_okabe_ito_and_spa_render_guards() -> None:
     assert '"rgba(0,0,0,0)"' not in js_src
     assert 'id="tier3-dq"' in html_src
     assert "register_namespace" not in exporters_src
+
+
+def test_spa_auto_download_strictly_fresh_turn_only() -> None:
+    """triggerAutoDownload fires strictly inside runQuery and never on historical/replay views."""
+    js_src = APP_JS_PATH.read_text(encoding="utf-8")
+    assert "function triggerAutoDownload(payload)" in js_src
+    assert js_src.count("triggerAutoDownload(") == 2  # definition + single call in runQuery
+    assert "!payload || payload.is_historical_view" in js_src
+    run_q = re.search(r"async function runQuery\(.*?\n  \}", js_src, flags=re.DOTALL)
+    assert run_q is not None and "triggerAutoDownload(payload);" in run_q.group(0)
+    for fn_name in ("inspectHistoricalVersion", "undoToVersion", "renderTurnPayload"):
+        fn_m = re.search(rf"function {fn_name}\(.*?\n  \}}", js_src, flags=re.DOTALL)
+        assert fn_m is not None
+        assert "triggerAutoDownload" not in fn_m.group(0)
 
 
 def test_m6_loader_and_plotly_reject_traversal_symlinks_and_holdout(tmp_path: Path) -> None:

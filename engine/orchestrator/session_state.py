@@ -22,8 +22,10 @@ from engine.contracts import (
     ResponseStatus,
     SessionCohortState,
     SQLSafetyExecutionReceipt,
+    StatisticalComputeResult,
     StrictContractModel,
     TemporalGranularity,
+    VisualRenderMode,
 )
 from engine.orchestrator.router import TurnDirective
 from engine.orchestrator.types import (
@@ -31,6 +33,7 @@ from engine.orchestrator.types import (
     AttemptDiagnostic,
     ConversationalOperation,
     IntentRoutingDecision,
+    TabularResultSet,
 )
 
 DEFAULT_OBSERVATION_PERIOD_RULE = (
@@ -52,6 +55,9 @@ class PriorTurnSnapshot(StrictContractModel):
     outcome_concept_set: ConceptSetContract | None = None
     attempt_diagnostics: tuple[AttemptDiagnostic, ...] = ()
     user_query: str | None = None
+    tabular_result: TabularResultSet | None = None
+    statistical_results: tuple[StatisticalComputeResult, ...] = ()
+    render_mode: VisualRenderMode | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +72,7 @@ class Stage2TransitionResult:
     newly_resolved_count: int = 0
     reused_locked_count: int = 0
     prior_snapshot_for_explain: PriorTurnSnapshot | None = None
+    prior_snapshot_for_readonly: PriorTurnSnapshot | None = None
     restored_snapshot_for_undo: PriorTurnSnapshot | None = None
 
 
@@ -444,6 +451,95 @@ class SessionCohortStateManager:
                 prior_snapshot_for_explain=latest_snap,
             )
 
+        # 1B. CHART_REQUEST / EXPORT_REQUEST: non-advancing read-only over latest verified rows.
+        if op in (
+            ConversationalOperation.CHART_REQUEST,
+            ConversationalOperation.EXPORT_REQUEST,
+        ):
+            latest_snap = self._store.get_latest_turn_snapshot(session_id)
+            if (
+                latest_snap is None
+                or latest_snap.tabular_result is None
+                or latest_snap.tabular_result.row_count == 0
+            ):
+                return Stage2TransitionResult(
+                    short_circuit_status=ResponseStatus.AMBIGUOUS_CLARIFICATION,
+                    short_circuit_reason=(
+                        "No active verified result table exists in this session to chart or "
+                        "export. Run a clinical cohort query first."
+                    ),
+                    cohort_state=latest_state,
+                    active_concept_sets=latest_snap.concept_sets if latest_snap else (),
+                )
+            return Stage2TransitionResult(
+                short_circuit_status=None,
+                short_circuit_reason=None,
+                cohort_state=latest_snap.cohort_state,
+                active_concept_sets=latest_snap.concept_sets,
+                outcome_concept_set=latest_snap.outcome_concept_set,
+                reused_locked_count=len(latest_snap.concept_sets),
+                prior_snapshot_for_readonly=latest_snap,
+            )
+
+        # 1C. LINE_LIST empty-cohort guard (never dump full patient database without a cohort).
+        turn_has_filter = any(
+            [
+                directive.min_age is not None,
+                directive.max_age is not None,
+                bool(directive.allowed_gender_concept_ids),
+                directive.start_date is not None,
+                directive.end_date is not None,
+            ]
+        )
+        turn_has_clinical = bool(
+            directive.inclusion_phrases
+            or directive.exclusion_phrases
+            or directive.arm_phrases
+            or directive.outcome_phrase
+        )
+        effective_prior = None if directive.topic_pivot_detected else latest_state
+        prior_has_clinical = False
+        prior_has_filter = False
+        if effective_prior is not None:
+            latest_snap_for_ll = self._store.get_latest_turn_snapshot(session_id)
+            prior_has_clinical = bool(
+                effective_prior.inclusion_criteria
+                or effective_prior.exclusion_criteria
+                or effective_prior.comparison_arms
+                or (
+                    latest_snap_for_ll is not None
+                    and latest_snap_for_ll.outcome_concept_set is not None
+                )
+            )
+            p_dem = effective_prior.base_population.demographics
+            p_dates = effective_prior.base_population.date_bounds
+            prior_has_filter = any(
+                [
+                    p_dem.min_age is not None,
+                    p_dem.max_age is not None,
+                    bool(p_dem.allowed_gender_concept_ids),
+                    bool(p_dem.allowed_race_concept_ids),
+                    p_dates.start_date is not None,
+                    p_dates.end_date is not None,
+                ]
+            )
+        if (
+            op == ConversationalOperation.LINE_LIST
+            and not turn_has_clinical
+            and not turn_has_filter
+            and not prior_has_clinical
+            and not prior_has_filter
+        ):
+            return Stage2TransitionResult(
+                short_circuit_status=ResponseStatus.AMBIGUOUS_CLARIFICATION,
+                short_circuit_reason=(
+                    "No active cohort is defined yet. Please specify a clinical cohort "
+                    "before requesting a patient-level chart-review line list."
+                ),
+                cohort_state=latest_state,
+                active_concept_sets=(),
+            )
+
         # 2. UNDO_STEP: lossless branching (new state_version = latest + 1, parent_version = target)
         if op == ConversationalOperation.UNDO_STEP:
             if latest_state is None:
@@ -571,6 +667,12 @@ class SessionCohortStateManager:
             resolved_arms.append(_resolve_or_reuse(phrase))
         if directive.outcome_phrase:
             outcome_c4 = _resolve_or_reuse(directive.outcome_phrase)
+        elif op == ConversationalOperation.LINE_LIST and not is_reset:
+            latest_snap = self._store.get_latest_turn_snapshot(session_id)
+            if latest_snap is not None and latest_snap.outcome_concept_set is not None:
+                outcome_c4 = latest_snap.outcome_concept_set
+                if outcome_c4.confidence_band == ConfidenceBand.HIGH:
+                    locked_registry[outcome_c4.concept_set_id] = outcome_c4
 
         all_turn_c4s = [*resolved_inc, *resolved_exc, *resolved_arms]
         if outcome_c4 is not None:
@@ -691,9 +793,19 @@ class SessionCohortStateManager:
                     existing_exc_ids.add(cs.concept_set_id)
 
             comparison_arms = list(latest_state.comparison_arms)
-            granularity = directive.routing.requested_granularity or latest_state.active_granularity
+            if op == ConversationalOperation.LINE_LIST or (
+                op == ConversationalOperation.ADD_BREAKDOWN
+                and directive.routing.requested_granularity is None
+            ):
+                granularity = TemporalGranularity.NONE
+            else:
+                granularity = (
+                    directive.routing.requested_granularity or latest_state.active_granularity
+                )
             prior_unit = latest_state.active_unit_concept_id
             diff_parts = [f"Extended v{latest_state.state_version} ({op.value})"]
+            if op == ConversationalOperation.LINE_LIST:
+                diff_parts.append("mode=COHORT_LINE_LIST")
 
         if resolved_arms:
             comp_set = set(directive.complement_arm_indices)

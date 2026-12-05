@@ -336,6 +336,24 @@ def route_visual(
             rationale="Zero-row tabular result routes to EMPTY_STATE.",
         )
 
+    if request.plan_mode_hint == "COHORT_LINE_LIST":
+        guidance = (
+            (
+                "Patient-level line-list tables cannot be plotted directly as a single chart; "
+                "select a temporal trend or demographic/clinic breakdown instead.",
+            )
+            if request.readonly_action_kind == "chart_guidance"
+            else ()
+        )
+        return ChartRoutingDecision(
+            render_mode=VisualRenderMode.TABLE_ONLY,
+            chart_type=None,
+            rationale=(
+                "Patient-level chart-review line list routes deterministically to TABLE_ONLY."
+            ),
+            caveat_messages=guidance,
+        )
+
     profile = analysis.profile
     non_id_cols = [
         col
@@ -366,11 +384,24 @@ def route_visual(
             )
         if len(measure_cols) >= 1:
             primary_met = _select_primary_measure(measure_cols, request)
+            guidance_cav = (
+                (
+                    "A single cohort summary row is displayed as a KPI card rather than a 1-bar "
+                    "chart; select a temporal trend or demographic/clinic breakdown to plot.",
+                )
+                if request.readonly_action_kind == "chart_guidance"
+                else ()
+            )
             return ChartRoutingDecision(
                 render_mode=VisualRenderMode.KPI_CARD,
                 chart_type=None,
-                rationale="Single scalar result row routes to KPI_CARD.",
+                rationale=(
+                    "Single-row cohort summary retained as KPI_CARD with chartable pivot guidance."
+                    if request.readonly_action_kind == "chart_guidance"
+                    else "Single scalar result row routes to KPI_CARD."
+                ),
                 y_field=primary_met.name,
+                caveat_messages=guidance_cav,
             )
         return ChartRoutingDecision(
             render_mode=VisualRenderMode.TABLE_ONLY,

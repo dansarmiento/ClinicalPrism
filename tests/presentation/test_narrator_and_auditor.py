@@ -544,3 +544,162 @@ def test_auditor_ucum_alpha_guard_and_gated_pathway_egfr_tokens() -> None:
         "Mean eGFR was 78.6 mL/min/1.73 m2.",
         unit_9117_ledger,
     ).passed
+
+
+def test_pr2_kpi_cleanup_line_list_chart_guidance_and_export_confirm_auditor() -> None:
+    """PR #2 Guardrail 2: 1-row KPI, line list (small/mid/truncated), chart & export pass audit."""
+    # 1. 1-row KPI omits 'spans X to X (delta=0)' boilerplate while passing auditor
+    kpi_res = assemble_trimodal_response(
+        PresentationRequest(
+            response_id="resp-kpi-pr2",
+            trace_id="trace-kpi-pr2",
+            session_id="s-kpi-pr2",
+            turn_index=0,
+            user_query="How many diabetes patients are there?",
+            status=ResponseStatus.SUCCESS,
+            column_names=("patient_count", "cohort_pct"),
+            rows=((819, 6.94),),
+            concept_sets=(make_c4(),),
+            cohort_state=make_c5(),
+            sql_receipts=(make_c6().model_copy(update={"row_count": 1}),),
+            plan_mode_hint="COHORT_PREVALENCE",
+        )
+    )
+    assert kpi_res.numerical_audit.passed is True
+    assert kpi_res.envelope.narrative.numerical_auditor_passed is True
+    assert "delta=0" not in kpi_res.envelope.narrative.summary_markdown
+    assert "spans" not in kpi_res.envelope.narrative.summary_markdown
+
+    # 2. Small-cohort COHORT_LINE_LIST (1 <= n < 10)
+    ll_cols = ("person_id", "age_years", "age_band", "gender_name", "qualifying_date")
+    small_rows = tuple((i, 55, "50-64", "FEMALE", "2024-01-01") for i in range(1, 6))
+    small_res = assemble_trimodal_response(
+        PresentationRequest(
+            response_id="resp-ll-small",
+            trace_id="trace-ll-small",
+            session_id="s-ll",
+            turn_index=1,
+            user_query="Give me a spreadsheet for chart review",
+            status=ResponseStatus.SUCCESS,
+            column_names=ll_cols,
+            rows=small_rows,
+            concept_sets=(make_c4(),),
+            cohort_state=make_c5(),
+            sql_receipts=(make_c6().model_copy(update={"row_count": 5}),),
+            plan_mode_hint="COHORT_LINE_LIST",
+        )
+    )
+    assert small_res.numerical_audit.passed is True
+    assert small_res.envelope.narrative.numerical_auditor_passed is True
+    assert "5,000" not in small_res.envelope.narrative.summary_markdown
+    assert "100" not in small_res.envelope.narrative.summary_markdown
+
+    # 3. Mid-size COHORT_LINE_LIST (n=819)
+    mid_rows = tuple((i, 60, "50-64", "MALE", "2024-02-01") for i in range(1, 820))
+    mid_res = assemble_trimodal_response(
+        PresentationRequest(
+            response_id="resp-ll-mid",
+            trace_id="trace-ll-mid",
+            session_id="s-ll",
+            turn_index=2,
+            user_query="Give me a spreadsheet for chart review",
+            status=ResponseStatus.SUCCESS,
+            column_names=ll_cols,
+            rows=mid_rows,
+            concept_sets=(make_c4(),),
+            cohort_state=make_c5(),
+            sql_receipts=(make_c6().model_copy(update={"row_count": 819}),),
+            plan_mode_hint="COHORT_LINE_LIST",
+        )
+    )
+    assert mid_res.numerical_audit.passed is True
+    assert mid_res.envelope.narrative.numerical_auditor_passed is True
+    assert "819" in mid_res.envelope.narrative.summary_markdown
+
+    # 4. Truncated COHORT_LINE_LIST (n=5000, truncated=True)
+    trunc_rows = tuple((i, 60, "50-64", "MALE", "2024-02-01") for i in range(1, 5001))
+    trunc_res = assemble_trimodal_response(
+        PresentationRequest(
+            response_id="resp-ll-trunc",
+            trace_id="trace-ll-trunc",
+            session_id="s-ll",
+            turn_index=3,
+            user_query="Give me a spreadsheet for chart review",
+            status=ResponseStatus.SUCCESS,
+            column_names=ll_cols,
+            rows=trunc_rows,
+            truncated=True,
+            enforced_row_limit=5000,
+            concept_sets=(make_c4(),),
+            cohort_state=make_c5(),
+            sql_receipts=(
+                make_c6().model_copy(update={"row_count": 5000, "enforced_row_limit": 5000}),
+            ),
+            plan_mode_hint="COHORT_LINE_LIST",
+        )
+    )
+    assert trunc_res.numerical_audit.passed is True
+    assert trunc_res.envelope.narrative.numerical_auditor_passed is True
+    assert "5,000" in trunc_res.envelope.narrative.summary_markdown
+
+    # 5. CHART_REQUEST (on KPI and on chart) & EXPORT_REQUEST
+    cg_kpi = assemble_trimodal_response(
+        PresentationRequest(
+            response_id="resp-cg-kpi",
+            trace_id="trace-cg-kpi",
+            session_id="s-cg",
+            turn_index=1,
+            user_query="Make a chart of this",
+            status=ResponseStatus.SUCCESS,
+            column_names=("patient_count", "cohort_pct"),
+            rows=((819, 6.94),),
+            concept_sets=(make_c4(),),
+            cohort_state=make_c5(),
+            sql_receipts=(make_c6().model_copy(update={"row_count": 1}),),
+            plan_mode_hint="COHORT_PREVALENCE",
+            readonly_action_kind="chart_guidance",
+        )
+    )
+    assert cg_kpi.numerical_audit.passed is True
+    assert cg_kpi.envelope.narrative.numerical_auditor_passed is True
+
+    cg_chart = assemble_trimodal_response(
+        PresentationRequest(
+            response_id="resp-cg-chart",
+            trace_id="trace-cg-chart",
+            session_id="s-cg",
+            turn_index=2,
+            user_query="Make a chart of this",
+            status=ResponseStatus.SUCCESS,
+            column_names=("age_band", "patient_count"),
+            rows=(("50-64", 400), ("65-74", 419)),
+            concept_sets=(make_c4(),),
+            cohort_state=make_c5(),
+            sql_receipts=(make_c6().model_copy(update={"row_count": 2}),),
+            plan_mode_hint="DEMOGRAPHIC_BREAKDOWN",
+            readonly_action_kind="chart_guidance",
+        )
+    )
+    assert cg_chart.numerical_audit.passed is True
+    assert cg_chart.envelope.narrative.numerical_auditor_passed is True
+
+    exp_res = assemble_trimodal_response(
+        PresentationRequest(
+            response_id="resp-exp",
+            trace_id="trace-exp",
+            session_id="s-exp",
+            turn_index=2,
+            user_query="Export this table to Excel",
+            status=ResponseStatus.SUCCESS,
+            column_names=ll_cols,
+            rows=mid_rows,
+            concept_sets=(make_c4(),),
+            cohort_state=make_c5(),
+            sql_receipts=(make_c6().model_copy(update={"row_count": 819}),),
+            plan_mode_hint="COHORT_LINE_LIST",
+            readonly_action_kind="export_confirm",
+            requested_export_format="xlsx",
+        )
+    )
+    assert exp_res.numerical_audit.passed is True
+    assert exp_res.envelope.narrative.numerical_auditor_passed is True

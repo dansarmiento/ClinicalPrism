@@ -42,6 +42,16 @@ _GUARDRAIL_BANNERS: dict[StatGuardrail, str] = {
     ),
 }
 
+LINE_LIST_GOVERNANCE_BANNER = (
+    "Patient-level chart-review line list (synthetic Synthea cohort): verify institutional "
+    "IRB and PHI/HIPAA governance approvals before exporting or sharing real EHR patient "
+    "identifiers."
+)
+LINE_LIST_SMALL_COHORT_BANNER = (
+    "Small-cohort patient-level list (n < 10): exercise heightened privacy and IRB review "
+    "before exporting."
+)
+
 
 def _collect_caveats(
     request: PresentationRequest,
@@ -71,11 +81,22 @@ def _collect_caveats(
             banners.append(
                 f"Result set truncated at enforced row limit ({request.enforced_row_limit:,} rows)."
             )
-        if analysis.small_cell_labels:
+        if analysis.small_cell_labels and request.plan_mode_hint != "COHORT_LINE_LIST":
             banners.append(
                 f"Small-cell counts (n < {request.config.small_cell_threshold}) detected in "
                 f"{len(analysis.small_cell_labels)} category row(s); interpret with caution."
             )
+
+    if (
+        request.plan_mode_hint == "COHORT_LINE_LIST"
+        and not request.is_explain_prior
+        and request.status in (ResponseStatus.SUCCESS, ResponseStatus.SUCCESS_WITH_CAVEATS)
+        and analysis is not None
+        and analysis.profile.row_count > 0
+    ):
+        banners.append(LINE_LIST_GOVERNANCE_BANNER)
+        if analysis.profile.row_count < request.config.small_cell_threshold:
+            banners.append(LINE_LIST_SMALL_COHORT_BANNER)
 
     banners.extend(decision.caveat_messages)
 
@@ -264,4 +285,8 @@ def assemble_trimodal_response(
     )
 
 
-__all__ = ["assemble_trimodal_response"]
+__all__ = [
+    "LINE_LIST_GOVERNANCE_BANNER",
+    "LINE_LIST_SMALL_COHORT_BANNER",
+    "assemble_trimodal_response",
+]

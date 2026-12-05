@@ -42,11 +42,12 @@ from desktop_ui.turn_ledger import (
     TurnLedger,
     utc_now_iso,
 )
-from engine.contracts import CacheMode, DQAuditSummary, DQCaveat, ResponseStatus
+from engine.contracts import CacheMode, DQAuditSummary, DQCaveat, ResponseStatus, VisualRenderMode
 from engine.orchestrator import (
     ClinicalPrismOrchestrator,
     ConversationalOperation,
     OrchestratorConfig,
+    OrchestratorDatabaseConfig,
     OrchestratorTurnRequest,
     OrchestratorTurnResult,
     SQLiteSessionStore,
@@ -61,6 +62,14 @@ DEFAULT_PLOTLY_LOCAL_PATH = DEFAULT_DESKTOP_CACHE_DIR / "plotly.min.js"
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_CANONICAL_PORT_RE = re.compile(r"^[1-9][0-9]*$")
+_READONLY_NON_ADVANCING_OPS = frozenset(
+    {
+        ConversationalOperation.EXPLAIN_PRIOR,
+        ConversationalOperation.CHART_REQUEST,
+        ConversationalOperation.EXPORT_REQUEST,
+    }
+)
 _T = TypeVar("_T")
 
 
@@ -108,17 +117,34 @@ def _validate_positive_seq(value: int, name: str = "state_version") -> int:
 def build_live_orchestrator_config(
     environ: Mapping[str, str] | None = None,
 ) -> OrchestratorConfig:
-    """Validate PGHOST/PGPORT against Stage 2's fixed 127.0.0.1:5432 binding."""
+    """Validate and forward PGHOST/PGPORT to Stage 2 ConceptResolver & Stage 5 Postgres."""
     env = os.environ if environ is None else environ
-    pg_host = (env.get("PGHOST") or "").strip() or "127.0.0.1"
-    raw_port = (env.get("PGPORT") or "").strip() or "5432"
-    if pg_host not in {"127.0.0.1", "localhost"} or raw_port != "5432":
-        raise ValueError(
-            "Live mode requires PostgreSQL 18 on 127.0.0.1:5432 because Stage 2 terminology "
-            f"resolution binds to 127.0.0.1:5432 (got PGHOST={pg_host!r}, PGPORT={raw_port!r}). "
-            "Unset non-default PGHOST/PGPORT overrides or pass --mode demo for offline fixtures."
+    raw_host = env.get("PGHOST")
+    if raw_host is None or raw_host == "":
+        pg_host = "127.0.0.1"
+    else:
+        if any(ch.isspace() for ch in raw_host):
+            raise ValueError(
+                f"PGHOST must be a non-empty hostname without whitespace (got {raw_host!r})."
+            )
+        pg_host = raw_host
+
+    raw_port = env.get("PGPORT")
+    if raw_port is None or raw_port == "":
+        pg_port = 5432
+    else:
+        port_err = (
+            f"PGPORT must be a canonical decimal integer between 1 and 65535 (got {raw_port!r})."
         )
-    return OrchestratorConfig()
+        if not _CANONICAL_PORT_RE.match(raw_port):
+            raise ValueError(port_err)
+        pg_port = int(raw_port)
+        if not (1 <= pg_port <= 65535):
+            raise ValueError(port_err)
+
+    return OrchestratorConfig(
+        db=OrchestratorDatabaseConfig(host=pg_host, port=pg_port),
+    )
 
 
 class DesktopUIService:
@@ -207,6 +233,24 @@ class DesktopUIService:
                     if c5 is not None
                     else "Read-only EXPLAIN_PRIOR inspection"
                 )
+            elif (
+                rec.routing is not None
+                and rec.routing.operation == ConversationalOperation.CHART_REQUEST
+            ):
+                diff_summary = (
+                    f"Read-only CHART_REQUEST view (active C5=v{c5.state_version})"
+                    if c5 is not None
+                    else "Read-only CHART_REQUEST view"
+                )
+            elif (
+                rec.routing is not None
+                and rec.routing.operation == ConversationalOperation.EXPORT_REQUEST
+            ):
+                diff_summary = (
+                    f"Read-only EXPORT_REQUEST download (active C5=v{c5.state_version})"
+                    if c5 is not None
+                    else "Read-only EXPORT_REQUEST download"
+                )
             else:
                 diff_summary = f"Non-advancing turn ({rec.response_envelope.status.value})"
 
@@ -242,6 +286,7 @@ class DesktopUIService:
         record: StoredTurnRecord,
         *,
         is_historical_view: bool,
+        requested_export_format: Literal["xlsx", "csv"] | None = None,
     ) -> TurnViewPayload:
         env = record.response_envelope
         dq_summary = self._dq_summary()
@@ -253,6 +298,17 @@ class DesktopUIService:
         preview_count = len(env.structured_evidence.preview_rows)
         full_count = record.tabular_result.row_count if record.tabular_result is not None else 0
         has_full_csv = record.tabular_result is not None and full_count > 0
+        has_exportable_rows = bool(preview_count > 0 or has_full_csv)
+        effective_export_format: Literal["xlsx", "csv"] | None = (
+            requested_export_format
+            if (
+                not is_historical_view
+                and requested_export_format in ("xlsx", "csv")
+                and has_exportable_rows
+                and env.visual.render_mode != VisualRenderMode.EMPTY_STATE
+            )
+            else None
+        )
 
         timeline = self._build_timeline(record.session_id)
         tier2 = Tier2Payload(
@@ -283,9 +339,14 @@ class DesktopUIService:
             is_historical_view=is_historical_view,
             c9=env,
             presented_caveats=build_presented_caveats(env, dq_details),
-            follow_up_chips=derive_follow_up_chips(env),
+            follow_up_chips=derive_follow_up_chips(
+                env,
+                query_plan=record.query_plan,
+                routing=record.routing,
+            ),
             tier2=tier2,
             tier3=tier3,
+            requested_export_format=effective_export_format,
         )
 
     def _execute_turn_on_worker(
@@ -313,9 +374,9 @@ class DesktopUIService:
             raise RuntimeError("Orchestrator returned empty response_envelope.")
 
         c5 = turn_res.response_envelope.telemetry.cohort_state
-        is_explain = (
+        is_readonly_op = (
             turn_res.routing is not None
-            and turn_res.routing.operation == ConversationalOperation.EXPLAIN_PRIOR
+            and turn_res.routing.operation in _READONLY_NON_ADVANCING_OPS
         )
         is_success = turn_res.response_envelope.status in (
             ResponseStatus.SUCCESS,
@@ -324,7 +385,7 @@ class DesktopUIService:
         advances_c5 = bool(
             c5 is not None
             and is_success
-            and not is_explain
+            and not is_readonly_op
             and (prior_c5_ver is None or c5.state_version > prior_c5_ver)
         )
         c5_ver = c5.state_version if c5 is not None else None
@@ -348,7 +409,11 @@ class DesktopUIService:
             tabular_result=turn_res.tabular_result,
         )
         self._ledger.save_turn(record)
-        return self._build_turn_payload(record, is_historical_view=False)
+        return self._build_turn_payload(
+            record,
+            is_historical_view=False,
+            requested_export_format=turn_res.requested_export_format,
+        )
 
     def _undo_to_version_on_worker(
         self,

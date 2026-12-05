@@ -165,7 +165,12 @@ class SchemaExemplarLinker:
             PlanMode.TREATMENT_PATHWAY_EXTRACT,
         ):
             selected_fq_tables.add("analytics_mart.mart_clinical_eras")
-        if plan_mode in (PlanMode.READMISSION_RATE, PlanMode.CATEGORICAL_CONTINGENCY_EXTRACT):
+        if plan_mode in (
+            PlanMode.READMISSION_RATE,
+            PlanMode.CATEGORICAL_CONTINGENCY_EXTRACT,
+            PlanMode.DEMOGRAPHIC_BREAKDOWN,
+            PlanMode.COHORT_LINE_LIST,
+        ):
             selected_fq_tables.add("analytics_mart.mart_encounters")
 
         tables = tuple(

@@ -12,7 +12,12 @@ from engine.contracts import (
     TriModalResponseEnvelope,
     VisualRenderMode,
 )
-from engine.presentation import PresentationConfig, PresentationRequest, assemble_trimodal_response
+from engine.presentation import (
+    LINE_LIST_GOVERNANCE_BANNER,
+    PresentationConfig,
+    PresentationRequest,
+    assemble_trimodal_response,
+)
 from tests.contracts.fixtures import DUMMY_HASH, make_c2, make_c4, make_c5, make_c6
 
 
@@ -189,3 +194,52 @@ def test_assembler_caps_preview_rows_and_sanitizes_pg_types() -> None:
     assert env.structured_evidence.preview_rows[0]["hba1c"] == 7.25
     assert env.structured_evidence.preview_rows[0]["systolic_bp"] is None
     assert TriModalResponseEnvelope.model_validate_json(env.model_dump_json()) == env
+
+
+def test_pr2_line_list_governance_and_small_cohort_banners() -> None:
+    """PR #2: COHORT_LINE_LIST emits mandatory governance and small-cohort banners."""
+    from engine.presentation import LINE_LIST_GOVERNANCE_BANNER, LINE_LIST_SMALL_COHORT_BANNER
+
+    rows = tuple((i, 58, "50-64", "FEMALE") for i in range(1, 6))
+    res = assemble_trimodal_response(
+        PresentationRequest(
+            response_id="resp-ll-gov",
+            trace_id="trace-ll-gov",
+            session_id="sess-ll-gov",
+            turn_index=0,
+            user_query="Give me a spreadsheet for chart review",
+            status=ResponseStatus.SUCCESS,
+            column_names=("person_id", "age_years", "age_band", "gender_name"),
+            rows=rows,
+            concept_sets=(make_c4(),),
+            cohort_state=make_c5(),
+            sql_receipts=(make_c6().model_copy(update={"row_count": 5}),),
+            plan_mode_hint="COHORT_LINE_LIST",
+        )
+    )
+    assert res.envelope.status == ResponseStatus.SUCCESS_WITH_CAVEATS
+    assert res.envelope.visual.render_mode == VisualRenderMode.TABLE_ONLY
+    assert LINE_LIST_GOVERNANCE_BANNER in res.envelope.narrative.caveat_banners
+    assert LINE_LIST_SMALL_COHORT_BANNER in res.envelope.narrative.caveat_banners
+    assert res.envelope.narrative.numerical_auditor_passed is True
+
+
+def test_assembler_line_list_governance_banner_suppressed_on_zero_rows() -> None:
+    """LOW-02: COHORT_LINE_LIST with 0 rows (EMPTY_STATE) never emits governance banner."""
+    res = assemble_trimodal_response(
+        PresentationRequest(
+            response_id="resp-ll-empty",
+            trace_id="trace-ll-empty",
+            session_id="sess-ll-empty",
+            turn_index=0,
+            user_query="Give me a spreadsheet for chart review",
+            status=ResponseStatus.SUCCESS,
+            column_names=("person_id", "gender_name"),
+            rows=(),
+            cohort_state=make_c5(),
+            sql_receipts=(make_c6().model_copy(update={"row_count": 0}),),
+            plan_mode_hint="COHORT_LINE_LIST",
+        )
+    )
+    assert res.envelope.visual.render_mode == VisualRenderMode.EMPTY_STATE
+    assert LINE_LIST_GOVERNANCE_BANNER not in res.envelope.narrative.caveat_banners

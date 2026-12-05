@@ -742,7 +742,12 @@
       titleEl.textContent =
         vis.chart_spec && vis.chart_spec.title ? vis.chart_spec.title : "Visual Analysis";
     } else if (vis.render_mode === "TABLE_ONLY") {
-      titleEl.textContent = "Tabular Summary";
+      const isLineList = Boolean(
+        payload.tier2 &&
+          payload.tier2.query_plan &&
+          payload.tier2.query_plan.plan_mode === "COHORT_LINE_LIST"
+      );
+      titleEl.textContent = isLineList ? "Patient-Level Chart-Review Line List" : "Tabular Summary";
     } else {
       titleEl.textContent = "Analysis Status";
     }
@@ -816,12 +821,28 @@
     }
 
     if (vis.render_mode === "TABLE_ONLY") {
+      const isLineList = Boolean(
+        payload.tier2 &&
+          payload.tier2.query_plan &&
+          payload.tier2.query_plan.plan_mode === "COHORT_LINE_LIST"
+      );
       stage.appendChild(
         el(
           "div",
           { className: "empty-state-box" },
-          el("strong", null, "Tabular Evidence"),
-          el("p", null, vis.alt_text)
+          el(
+            "strong",
+            null,
+            isLineList ? "Patient-Level Chart-Review Line List" : "Tabular Evidence"
+          ),
+          el("p", null, vis.alt_text),
+          isLineList
+            ? el(
+                "p",
+                { className: "muted-text" },
+                "Review the preview table below or use Export Excel / Export CSV to download the full cached patient list."
+              )
+            : null
         )
       );
       return;
@@ -1666,6 +1687,7 @@
         }
       );
       await renderTurnPayload(payload);
+      triggerAutoDownload(payload);
     } catch (err) {
       showError(err.message);
     } finally {
@@ -1711,6 +1733,36 @@
     }
   }
 
+  function downloadFileUrl(url) {
+    const link = document.createElement("a");
+    link.href = url;
+    link.setAttribute("download", "");
+    link.rel = "noopener";
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  function triggerAutoDownload(payload) {
+    if (!payload || payload.is_historical_view) return;
+    const fmt = payload.requested_export_format;
+    if (fmt !== "xlsx" && fmt !== "csv") return;
+    const previewRows =
+      (payload.c9 &&
+        payload.c9.structured_evidence &&
+        payload.c9.structured_evidence.preview_rows) ||
+      [];
+    const hasRows =
+      previewRows.length > 0 || Boolean(payload.tier3 && payload.tier3.has_full_csv);
+    if (!hasRows) return;
+    if (fmt === "csv") {
+      triggerCsvExport();
+    } else {
+      triggerXlsxExport();
+    }
+  }
+
   function triggerCsvExport() {
     if (!state.currentTurn) return;
     const scope = state.currentTurn.tier3 && state.currentTurn.tier3.has_full_csv ? "full" : "preview";
@@ -1721,7 +1773,7 @@
       encodeURIComponent(String(state.currentTurn.turn_seq)) +
       "/export.csv?scope=" +
       encodeURIComponent(scope);
-    window.location.assign(url);
+    downloadFileUrl(url);
   }
 
   function triggerXlsxExport() {
@@ -1732,7 +1784,7 @@
       "/turns/" +
       encodeURIComponent(String(state.currentTurn.turn_seq)) +
       "/export.xlsx";
-    window.location.assign(url);
+    downloadFileUrl(url);
   }
 
   async function triggerChartDownload(format) {

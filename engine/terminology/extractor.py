@@ -274,6 +274,12 @@ _NON_DRUG_ON_TARGETS_RE = re.compile(
 )
 _ON_CUE_RE = re.compile(r"\bon\b", re.IGNORECASE)
 
+_GRAIN_LEVEL_COMPOUND_RE = re.compile(
+    r"\b(?:patient|person|cohort|visit|encounter|row|record|clinic|facility|site)"
+    r"[-\s]+levels?\b",
+    re.IGNORECASE,
+)
+
 # Predicate cues scored by token-distance proximity within clause boundaries (H-1)
 _PREDICATE_DOMAIN_PATTERNS: tuple[tuple[OMOPDomain, re.Pattern[str]], ...] = (
     (
@@ -347,6 +353,15 @@ _LEAD_NOISE_RE = re.compile(
     r"adult|pediatric|female|male|the|a|an|of|in|for|on|their|average|mean|median|"
     r"latest|recent|history of|diagnosis of|prevalence of|incidence of|rate of|"
     r"level of|levels of)\b[\s,:-]*",
+    re.IGNORECASE,
+)
+
+_TRAILING_NOISE_RE = re.compile(
+    r"(?:\s+\b(?:(?:are|is)\s+there|do\s+we\s+have|that\s+exist|exist(?:s)?|"
+    r"(?:in|across|for)\s+each\s+(?:clinic|care\s+site|facility|hospital|site)|"
+    r"(?:by|per)\s+(?:clinic|care\s+site|facility|hospital|site|"
+    r"age(?:\s*band)?|sex|gender|race|month|quarter|year)s?)\b.*$|"
+    r"\s+\b(?:patients?|individuals?|people|persons?)\b$)",
     re.IGNORECASE,
 )
 
@@ -492,8 +507,11 @@ def infer_domain_from_context(
     if suffix_domain is not None:
         return suffix_domain
 
+    # Strip grain-level compounds (e.g., "patient-level") so "level" never triggers MEASUREMENT.
+    sanitized_context = _GRAIN_LEVEL_COMPOUND_RE.sub(" ", context_text)
+
     # Find the local clause containing `span` so predicates from adjacent clauses do not bleed over.
-    clauses = _split_clauses_with_offsets(context_text)
+    clauses = _split_clauses_with_offsets(sanitized_context)
     target_offset = 0
     target_clause = cleaned_span
     span_re = re.compile(rf"\b{re.escape(cleaned_span)}\b", re.IGNORECASE)
@@ -535,7 +553,7 @@ def infer_domain_from_context(
             gap = len(target_clause[c_end:span_start].split())
             if (
                 gap <= 4
-                and not _is_analytical_on(context_text, target_offset + c_start)
+                and not _is_analytical_on(sanitized_context, target_offset + c_start)
                 and (best_distance is None or gap < best_distance)
             ):
                 best_distance = gap
@@ -575,6 +593,17 @@ def analyze_entity_span(
     # 1. Strip administrative suffixes ("opioid prescriptions" -> "opioid", "statin therapy")
     stripped_core, suffix_domain = _strip_admin_suffix(raw_clean)
     core_lowered = stripped_core.casefold()
+    is_direct_lookup = (
+        core_lowered in ACRONYM_EXPANSIONS
+        or core_lowered in EXACT_ATC_CLASS_SHORTCUTS
+        or core_lowered in HOMONYM_DISAMBIGUATION_RULES
+    )
+    if not is_direct_lookup:
+        edge_cleaned = _strip_edge_noise(raw_clean)
+        if edge_cleaned and edge_cleaned != raw_clean:
+            raw_clean = edge_cleaned
+            stripped_core, suffix_domain = _strip_admin_suffix(raw_clean)
+            core_lowered = stripped_core.casefold()
 
     # 2. Exact or embedded clinical homonym check (e.g., "PE" or "PE during pregnancy")
     homonym_key: str | None = None
@@ -689,6 +718,21 @@ def _strip_leading_noise(fragment: str) -> str:
     return current
 
 
+def _strip_edge_noise(fragment: str) -> str:
+    current = normalize_phrase(fragment)
+    for _ in range(4):
+        prev = current
+        current = _strip_leading_noise(current)
+        if not current:
+            break
+        updated = normalize_phrase(_TRAILING_NOISE_RE.sub("", current))
+        if updated and updated.casefold() not in _STOP_NOUNS:
+            current = updated
+        if current == prev:
+            break
+    return current
+
+
 def extract_clinical_entities(
     query_text: str,
     *,
@@ -720,7 +764,7 @@ def extract_clinical_entities(
         or lowered in HOMONYM_DISAMBIGUATION_RULES
         or len(raw_parts) <= 1
     ):
-        stripped = _strip_leading_noise(cleaned_query) or cleaned_query
+        stripped = _strip_edge_noise(cleaned_query) or cleaned_query
         return (
             analyze_entity_span(
                 stripped,
@@ -731,7 +775,7 @@ def extract_clinical_entities(
     entities: list[ExtractedEntity] = []
     seen_spans: set[str] = set()
     for part in raw_parts:
-        candidate = _strip_leading_noise(part)
+        candidate = _strip_edge_noise(part)
         if not candidate or candidate.casefold() in _STOP_NOUNS:
             continue
         key = candidate.casefold()

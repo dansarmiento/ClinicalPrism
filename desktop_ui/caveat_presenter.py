@@ -223,6 +223,7 @@ def build_presented_caveats(
 
     # 2. Parse every C9.narrative.caveat_banners entry (never dropping any banner)
     seen_notices: set[str] = set()
+    emitted_truncation = False
     for raw_banner in envelope.narrative.caveat_banners:
         banner = raw_banner.strip()
         if not banner:
@@ -247,16 +248,74 @@ def build_presented_caveats(
         if lower in seen_notices:
             continue
         seen_notices.add(lower)
-        is_critical = "small-cell" in lower or "small_cell_blocked" in lower
+
+        if "small-cohort patient-level list" in lower:
+            presented.append(
+                PresentedCaveat(
+                    kind="guardrail",
+                    severity="critical",
+                    title="Small-Cohort Patient List Privacy Hold (n < 10)",
+                    plain_english=banner,
+                    raw_id="LINE_LIST_SMALL_COHORT",
+                    raw_message=banner,
+                    inspect_target="tier2_logic",
+                )
+            )
+        elif "patient-level chart-review line list" in lower or ("irb" in lower and "phi" in lower):
+            presented.append(
+                PresentedCaveat(
+                    kind="guardrail",
+                    severity="warning",
+                    title="Chart-Review Governance Notice (Synthetic Cohort)",
+                    plain_english=banner,
+                    raw_id="LINE_LIST_GOVERNANCE",
+                    raw_message=banner,
+                    inspect_target="tier2_logic",
+                )
+            )
+        elif "truncated at enforced row limit" in lower or (
+            "truncated at" in lower and "row limit" in lower
+        ):
+            emitted_truncation = True
+            presented.append(
+                PresentedCaveat(
+                    kind="clinical_notice",
+                    severity="warning",
+                    title="Row-Limit Truncation Applied",
+                    plain_english=banner,
+                    raw_id="ROW_LIMIT_TRUNCATED",
+                    raw_message=banner,
+                    inspect_target="tier2_logic",
+                )
+            )
+        else:
+            is_critical = "small-cell" in lower or "small_cell_blocked" in lower
+            presented.append(
+                PresentedCaveat(
+                    kind="guardrail" if is_critical else "clinical_notice",
+                    severity="critical" if is_critical else "warning",
+                    title="Small-Cell Privacy Notice" if is_critical else "Analytical Notice",
+                    plain_english=banner,
+                    raw_id="SMALL_CELL_BLOCKED" if is_critical else None,
+                    raw_message=banner,
+                    inspect_target="tier2_stats" if is_critical else "tier2_logic",
+                )
+            )
+
+    df_profile = envelope.structured_evidence.dataframe_profile
+    if df_profile is not None and df_profile.truncated and not emitted_truncation:
+        trunc_msg = (
+            f"Result set truncated at enforced row limit ({df_profile.row_count:,} rows returned)."
+        )
         presented.append(
             PresentedCaveat(
-                kind="guardrail" if is_critical else "clinical_notice",
-                severity="critical" if is_critical else "warning",
-                title="Small-Cell Privacy Notice" if is_critical else "Analytical Notice",
-                plain_english=banner,
-                raw_id="SMALL_CELL_BLOCKED" if is_critical else None,
-                raw_message=banner,
-                inspect_target="tier2_stats" if is_critical else "tier2_logic",
+                kind="clinical_notice",
+                severity="warning",
+                title="Row-Limit Truncation Applied",
+                plain_english=trunc_msg,
+                raw_id="ROW_LIMIT_TRUNCATED",
+                raw_message=trunc_msg,
+                inspect_target="tier2_logic",
             )
         )
 

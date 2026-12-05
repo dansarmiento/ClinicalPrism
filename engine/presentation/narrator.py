@@ -10,6 +10,7 @@ from engine.contracts import (
     StatGuardrail,
     StatisticalComputeResult,
     StatTestFamily,
+    VisualRenderMode,
 )
 from engine.presentation.llm import PresentationLLMClient
 from engine.presentation.numerical_auditor import (
@@ -28,6 +29,21 @@ FALLBACK_AUDIT_CAVEAT = (
     "Narrative reverted to deterministic grounded summary after numerical consistency "
     "audit detected ungrounded values."
 )
+
+
+def _format_kpi_kv(analysis: ProfileAnalysis) -> str:
+    row = analysis.normalized_rows[0]
+    kv = [
+        f"{col.replace('_', ' ')}="
+        + (
+            _fmt_num(float(val))
+            if isinstance(val, (int, float)) and not isinstance(val, bool)
+            else str(val)
+        )
+        for col, val in zip(analysis.column_names, row, strict=True)
+        if val is not None
+    ]
+    return "; ".join(kv)
 
 
 def _fmt_num(val: float) -> str:
@@ -91,21 +107,28 @@ def _build_short_circuit_narrative(
     followups = _format_followup_suggestions(request)
 
     if request.status == ResponseStatus.AMBIGUOUS_CLARIFICATION:
-        candidates = [
-            f"{item.concept_name} (concept_id {item.concept_id})"
-            for cs in request.concept_sets
-            for item in cs.concepts[:3]
-            if not item.is_excluded
-        ]
-        cand_text = " Candidate concepts: " + "; ".join(candidates) + "." if candidates else ""
-        beat1 = (
-            f"**Direct Answer:** Terminology grounding for '{scope}' was ambiguous and "
-            "requires clarification before executing SQL."
-        )
-        beat2 = (
-            f"**Details & Caveats:** Multiple candidate clinical meanings matched '{scope}'."
-            f"{cand_text}"
-        )
+        if not request.concept_sets and request.short_circuit_reason:
+            beat1 = f"**Direct Answer:** {request.short_circuit_reason}"
+            beat2 = (
+                "**Details & Caveats:** No SQL query or export was executed because an active "
+                "verified cohort result is required first."
+            )
+        else:
+            candidates = [
+                f"{item.concept_name} (concept_id {item.concept_id})"
+                for cs in request.concept_sets
+                for item in cs.concepts[:3]
+                if not item.is_excluded
+            ]
+            cand_text = " Candidate concepts: " + "; ".join(candidates) + "." if candidates else ""
+            beat1 = (
+                f"**Direct Answer:** Terminology grounding for '{scope}' was ambiguous and "
+                "requires clarification before executing SQL."
+            )
+            beat2 = (
+                f"**Details & Caveats:** Multiple candidate clinical meanings matched '{scope}'."
+                f"{cand_text}"
+            )
     elif request.status == ResponseStatus.ZERO_COHORT:
         beat1 = (
             f"**Direct Answer:** The requested cohort criteria ({scope}) matched 0 patients "
@@ -239,6 +262,83 @@ def build_deterministic_narrative(
         else ""
     )
 
+    if request.readonly_action_kind == "export_confirm" and analysis is not None:
+        fmt_label = "CSV" if request.requested_export_format == "csv" else "Excel (.xlsx)"
+        beat1 = (
+            f"**Direct Answer:** Prepared {fmt_label} export for {scope}{unit_sfx} covering "
+            f"{analysis.profile.row_count:,} verified row(s) across "
+            f"{analysis.profile.column_count} columns."
+        )
+        beat2 = (
+            "**Key Findings & Caveats:** Active cohort criteria and locked concept sets remain "
+            "unchanged; use the table toolbar to download or re-export at any time."
+        )
+        if caveat_banners:
+            beat2 += " See attached caveat banner(s) for active governance or data-quality notices."
+        followups = _format_followup_suggestions(request)
+        beat3 = "**Suggested Follow-Ups:**\n" + "\n".join(f"- {s}" for s in followups)
+        return f"{beat1}\n\n{beat2}\n\n{beat3}"
+
+    if request.readonly_action_kind == "chart_guidance" and analysis is not None:
+        if analysis.profile.row_count == 1:
+            kv_str = _format_kpi_kv(analysis)
+            beat1 = (
+                f"**Direct Answer:** The active result for {scope}{unit_sfx} is a single summary "
+                f"metric ({kv_str}), displayed as a KPI card rather than a single-bar chart."
+            )
+            beat2 = (
+                "**Key Findings & Caveats:** To visualize this cohort, pivot to a longitudinal "
+                "trend over time or stratify by age band, sex, or care site."
+            )
+        elif decision.render_mode == VisualRenderMode.TABLE_ONLY:
+            beat1 = (
+                f"**Direct Answer:** The active {analysis.profile.row_count:,}-row table for "
+                f"{scope}{unit_sfx} cannot be plotted directly as a single chart."
+            )
+            beat2 = (
+                "**Key Findings & Caveats:** Select a temporal trend or demographic/clinic "
+                "breakdown to generate an interactive chart over this cohort."
+            )
+        else:
+            beat1 = (
+                f"**Direct Answer:** An interactive chart for {scope}{unit_sfx} across "
+                f"{analysis.profile.row_count:,} rows is already displayed above."
+            )
+            beat2 = (
+                "**Key Findings & Caveats:** Use the chart toolbar to download PNG or SVG, or "
+                "stratify by another dimension."
+            )
+        if caveat_banners:
+            beat2 += " See attached caveat banner(s) for active guidance or data-quality notices."
+        followups = _format_followup_suggestions(request)
+        beat3 = "**Suggested Follow-Ups:**\n" + "\n".join(f"- {s}" for s in followups)
+        return f"{beat1}\n\n{beat2}\n\n{beat3}"
+
+    if (
+        request.plan_mode_hint == "COHORT_LINE_LIST"
+        and analysis is not None
+        and analysis.profile.row_count >= 1
+    ):
+        trunc_sfx = (
+            f" (truncated at the {request.enforced_row_limit:,}-row limit)"
+            if analysis.profile.truncated
+            else ""
+        )
+        beat1 = (
+            f"**Direct Answer:** Compiled patient-level chart-review line list for "
+            f"{scope}{unit_sfx}: {analysis.profile.row_count:,} patient row(s) across "
+            f"{analysis.profile.column_count} columns{trunc_sfx}."
+        )
+        beat2 = (
+            "**Key Findings & Caveats:** Deduplicated to one row per patient ordered by "
+            "person_id for chart review; searchable preview and full verified Excel/CSV export "
+            "are available. See attached caveat banner(s) for governance, privacy, or truncation "
+            "notices."
+        )
+        followups = _format_followup_suggestions(request)
+        beat3 = "**Suggested Follow-Ups:**\n" + "\n".join(f"- {s}" for s in followups)
+        return f"{beat1}\n\n{beat2}\n\n{beat3}"
+
     # Beat 1: Direct Answer
     if request.statistical_results:
         primary_stat = request.statistical_results[0]
@@ -257,20 +357,9 @@ def build_deterministic_narrative(
     elif analysis is not None and analysis.profile.row_count == 0:
         beat1 = f"**Direct Answer:** The query for {scope} returned 0 rows."
     elif analysis is not None and analysis.profile.row_count == 1:
-        row = analysis.normalized_rows[0]
-        kv = [
-            f"{col.replace('_', ' ')}="
-            + (
-                _fmt_num(float(val))
-                if isinstance(val, (int, float)) and not isinstance(val, bool)
-                else str(val)
-            )
-            for col, val in zip(analysis.column_names, row, strict=True)
-            if val is not None
-        ]
         beat1 = (
             f"**Direct Answer:** For {scope}{unit_sfx}, the query returned 1 summary row: "
-            + "; ".join(kv)
+            + _format_kpi_kv(analysis)
             + "."
         )
     elif analysis is not None and analysis.category_summaries:
@@ -313,17 +402,20 @@ def build_deterministic_narrative(
             analysis.profile.pre_computed_numeric_digest,
             key=lambda dig: 0 if dig.column_name == decision.y_field else 1,
         )
-        for dig in ordered_digests[:2]:
-            if dig.min_value is not None and dig.max_value is not None:
-                rng = (
-                    f"{dig.column_name.replace('_', ' ')} spans "
-                    f"{_fmt_num(dig.min_value)} to {_fmt_num(dig.max_value)}"
-                )
-                if dig.delta is not None:
-                    rng += f" (delta={_fmt_num(dig.delta)})"
-                if dig.share_pct is not None:
-                    rng += f", max share={_fmt_num(dig.share_pct)}%"
-                driver_parts.append(rng + ".")
+        if analysis.profile.row_count > 1:
+            for dig in ordered_digests[:2]:
+                if dig.min_value is not None and dig.max_value is not None:
+                    rng = (
+                        f"{dig.column_name.replace('_', ' ')} spans "
+                        f"{_fmt_num(dig.min_value)} to {_fmt_num(dig.max_value)}"
+                    )
+                    if dig.delta is not None:
+                        rng += f" (delta={_fmt_num(dig.delta)})"
+                    if dig.share_pct is not None:
+                        rng += f", max share={_fmt_num(dig.share_pct)}%"
+                    driver_parts.append(rng + ".")
+        elif not driver_parts and not caveat_banners:
+            driver_parts.append("Single-row cohort summary metric displayed as KPI card.")
 
     if decision.top_n_binned and decision.other_bucket_sum is not None:
         driver_parts.append(

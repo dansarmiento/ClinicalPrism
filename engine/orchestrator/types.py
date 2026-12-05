@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, StrictBool, StrictInt, model_validator
 
@@ -38,6 +38,9 @@ class ConversationalOperation(StrEnum):
     COMPARE_ARMS = "COMPARE_ARMS"
     UNDO_STEP = "UNDO_STEP"
     EXPLAIN_PRIOR = "EXPLAIN_PRIOR"
+    LINE_LIST = "LINE_LIST"
+    CHART_REQUEST = "CHART_REQUEST"
+    EXPORT_REQUEST = "EXPORT_REQUEST"
 
 
 class AnalyticalTier(StrEnum):
@@ -63,6 +66,7 @@ class PlanMode(StrEnum):
     SURVIVAL_EXTRACT = "SURVIVAL_EXTRACT"
     TREATMENT_PATHWAY_EXTRACT = "TREATMENT_PATHWAY_EXTRACT"
     PATIENT_LEVEL_EXTRACT = "PATIENT_LEVEL_EXTRACT"
+    COHORT_LINE_LIST = "COHORT_LINE_LIST"
     CUSTOM_LLM = "CUSTOM_LLM"
 
 
@@ -254,6 +258,7 @@ class OrchestratorTurnResult(StrictContractModel):
     short_circuit_reason: str | None = None
     attempt_diagnostics: tuple[AttemptDiagnostic, ...] = ()
     response_envelope: TriModalResponseEnvelope | None = None
+    requested_export_format: Literal["xlsx", "csv"] | None = None
 
 
 __all__ = [

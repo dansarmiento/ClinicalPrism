@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, StrictBool, StrictInt
 
@@ -77,6 +77,8 @@ class PresentationRequest:
     short_circuit_reason: str | None = None
     is_explain_prior: bool = False
     plan_mode_hint: str | None = None
+    readonly_action_kind: Literal["explain", "chart_guidance", "export_confirm"] | None = None
+    requested_export_format: Literal["xlsx", "csv"] | None = None
     config: PresentationConfig = field(default_factory=PresentationConfig)
 
 

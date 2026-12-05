@@ -1,7 +1,7 @@
 # Milestone Verification Receipt (`Local Agentic LLM Integration — Gemma 4 26B-A4B with Thinking-Mode Escalation`)
 
 > [!IMPORTANT]
-> **STATUS: PHASE 3A–3C COMPLETE — READY FOR PHASE 4 COLD-START AUDIT & RED-GATE**
+> **STATUS: PASSED — POST-AUDIT REMEDIATED, MERGED TO `main` (`436e214`) & FROZEN**
 > Verified across offline unit/AST/contract suites (`456` passed, `51` PG18 deselected; `Contracts: 10 kept, 0 broken.`), permanent offline regression gate (`overall_passed: true`), untouched Holdout SHA-256 verification (`51c6075be3ddf446b7d63184a7ce0e6501d90fc8e33e70bf2ac06e5edc54c933`, zero unseal ledger), live `:18080/v1` wire probes + 5-query live PG18 & Gemma 4 smoke suite, live PG18 Desktop UI tests (`2 passed`), and the full 30-query M6 Dev `--repeats 2` (`COLD -> WARM`) empirical Gemma 4 26B-A4B baseline (`gemma4_26b_a4b_dev_baseline`).
 
 - **Date**: 2026-12-05
@@ -9,7 +9,7 @@
 - **Governance ADR**: [docs/adr/0010-local-agentic-gemma4-integration.md](../adr/0010-local-agentic-gemma4-integration.md)
 - **Pinned Manifest ID**: `env-manifest-m2-fe1d49f51391`
 - **Holdout Seal SHA-256 (Untouched & Never Unsealed)**: `51c6075be3ddf446b7d63184a7ce0e6501d90fc8e33e70bf2ac06e5edc54c933` (`18` cases, `eval_lab/holdout/holdout_seal.json`, `holdout_unsealed = false`)
-- **Frozen Fences & Isolation Verified**: Zero edits to `engine/contracts/`, `engine/analytics/`, `manifests/`, `data_platform/`, `eval_lab/holdout/`, `eval_lab/dev/benchmark_dev.json`, `eval_lab/grader.py`, `pyproject.toml`, `uv.lock`, `.ignore`, `.rgignore`, or `.gitignore`. Zero reads/writes/process control inside `~/Developer/LocalAgentLab/` or `:18081`; zero API keys logged or persisted.
+- **Frozen Fences & Isolation Verified**: Zero edits to `engine/contracts/`, `engine/analytics/`, `manifests/`, `data_platform/`, `eval_lab/holdout/`, `eval_lab/dev/benchmark_dev.json`, `eval_lab/grader.py`, `pyproject.toml`, `uv.lock`, `.ignore`, `.rgignore`, or `.gitignore`. Zero external server lifecycle interference (read-only HTTP client only); zero API keys logged or persisted.
 
 ---
 
@@ -82,7 +82,7 @@ uv run --no-sync python -m eval_lab.cli run-dev --repeats 2 --llm-provider local
 ### 3.1 `champion_variance` & `llm_telemetry_by_pass` Verbatim JSON Output
 ```json
 {
-  "run_dir": "/Users/danielsarmiento/.gemini/antigravity/worktrees/ClinicalPrism/local_agentic_gemma4_integration/.cache/eval_lab/gemma4_26b_a4b_dev_baseline",
+  "run_dir": "<repo_root>/.cache/eval_lab/gemma4_26b_a4b_dev_baseline",
   "champion_variance": {
     "schema_version": "1.0.0",
     "manifest_id": "env-manifest-m2-fe1d49f51391",
@@ -280,7 +280,7 @@ NO_HOLDOUT_UNSEAL_LEDGER
 
 ## 5. Post-Audit Remediation Addendum
 
-All **8** cold-start audit findings (`HIGH-01`, `MEDIUM-01`–`MEDIUM-04`, `LOW-01`–`LOW-03`) were remediated cleanly within `local_agentic_gemma4_integration` with zero edits to any frozen fence (`engine/contracts/`, `engine/analytics/`, `manifests/`, `data_platform/`, `eval_lab/holdout/`, `eval_lab/dev/benchmark_dev.json`, `eval_lab/grader.py`, `pyproject.toml`, `uv.lock`) and zero touches inside `~/Developer/LocalAgentLab/`.
+All **8** cold-start audit findings (`HIGH-01`, `MEDIUM-01`–`MEDIUM-04`, `LOW-01`–`LOW-03`) were remediated cleanly within `local_agentic_gemma4_integration` with zero edits to any frozen fence (`engine/contracts/`, `engine/analytics/`, `manifests/`, `data_platform/`, `eval_lab/holdout/`, `eval_lab/dev/benchmark_dev.json`, `eval_lab/grader.py`, `pyproject.toml`, `uv.lock`) and zero external server lifecycle interference.
 
 > [!NOTE]
 > The archived `gemma4_26b_a4b_dev_baseline` metrics and JSON outputs in **Section 3** remain verbatim historical receipts of the pre-remediation Dev baseline run. Telemetry token retention across `LocalLLMResponseError` fallbacks (`MEDIUM-03`) and EXPLAIN-vs-timeout wording separation (`LOW-01`) apply to all future evaluation runs.

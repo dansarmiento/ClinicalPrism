@@ -77,9 +77,9 @@ Exit code: `0`
 ```text
 $ uv run pytest -v tests/contracts tests/architecture
 ============================= test session starts ==============================
-platform darwin -- Python 3.12.16, pytest-8.4.2, pluggy-1.7.0 -- /Users/danielsarmiento/Developer/ClinicalPrism/.venv/bin/python
+platform darwin -- Python 3.12.16, pytest-8.4.2, pluggy-1.7.0 -- <repo_root>/.venv/bin/python
 cachedir: .pytest_cache
-rootdir: /Users/danielsarmiento/Developer/ClinicalPrism
+rootdir: <repo_root>
 configfile: pyproject.toml
 collecting ... 
 collected 104 items                                                            

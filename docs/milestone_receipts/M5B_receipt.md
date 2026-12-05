@@ -84,9 +84,9 @@ Contracts: 10 kept, 0 broken.
 ### 2.5 `uv run --offline pytest -v` (Full Offline Suite — M0–M5B)
 ```text
 ============================= test session starts ==============================
-platform darwin -- Python 3.12.16, pytest-8.4.2, pluggy-1.7.0 -- /Users/danielsarmiento/.gemini/antigravity/worktrees/ClinicalPrism/m5b_presentation_grounding_engine/.venv/bin/python
+platform darwin -- Python 3.12.16, pytest-8.4.2, pluggy-1.7.0 -- <repo_root>/.venv/bin/python
 cachedir: .pytest_cache
-rootdir: /Users/danielsarmiento/.gemini/antigravity/worktrees/ClinicalPrism/m5b_presentation_grounding_engine
+rootdir: <repo_root>
 configfile: pyproject.toml
 testpaths: tests
 collecting ... 
@@ -101,9 +101,9 @@ collected 395 items / 45 deselected / 350 selected
 ### 2.6 `uv run --offline pytest -v -m postgres` (Full Live PostgreSQL 18 Suite — M1–M5B)
 ```text
 ============================= test session starts ==============================
-platform darwin -- Python 3.12.16, pytest-8.4.2, pluggy-1.7.0 -- /Users/danielsarmiento/.gemini/antigravity/worktrees/ClinicalPrism/m5b_presentation_grounding_engine/.venv/bin/python
+platform darwin -- Python 3.12.16, pytest-8.4.2, pluggy-1.7.0 -- <repo_root>/.venv/bin/python
 cachedir: .pytest_cache
-rootdir: /Users/danielsarmiento/.gemini/antigravity/worktrees/ClinicalPrism/m5b_presentation_grounding_engine
+rootdir: <repo_root>
 configfile: pyproject.toml
 testpaths: tests
 collecting ... 

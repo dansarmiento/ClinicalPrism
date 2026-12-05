@@ -1,7 +1,7 @@
-# Milestone M7 Verification Receipt (`M7 — Antigravity Progressive-Disclosure Desktop UI & Permanent Regression Gate`)
+# Milestone M7 Verification Receipt (`M7 — Progressive-Disclosure Desktop UI & Permanent Regression Gate`)
 
 > [!IMPORTANT]
-> **STATUS: PASSED — RED-GATE VERIFIED & FROZEN**
+> **STATUS: PASSED — PRE-MERGE GATE VERIFIED & FROZEN**
 > Verified across offline unit/AST/DOM-XSS/boundary suites (`414` passed), live PostgreSQL 18 integration tests (`47` passed, including `CRITICAL-01` decoupled `turn_seq`, `CRITICAL-02` `MEASUREMENT_SUMMARY` + `CATEGORICAL_CONTINGENCY_EXTRACT` `UNDO_STEP` preservation, and `LOW-NEW-01` Tier 1 `"Explain prior query provenance"` chip execution under `--mode live`), and the permanent 3-pass `COLD -> WARM -> WARM` pre-merge regression gate (`--profile live-dev --repeats 3`, `10 / 10` checks passed, `warm_cache_hit_rate = 1.0`).
 
 - **Date**: 2026-12-03
@@ -16,7 +16,7 @@
 ## 1. Local Plotly.js v2.35.2 Staging Receipt
 
 ```text
-Staged Plotly.js v2.35.2 -> /Users/danielsarmiento/.gemini/antigravity/worktrees/ClinicalPrism/desktop_ui_regression_gate/.cache/desktop_ui/plotly.min.js
+Staged Plotly.js v2.35.2 -> <repo_root>/.cache/desktop_ui/plotly.min.js
 sha256: 6d21266ce1bd7d9e5ab4e115989c70c20de0382fd973a8f26ab58619eba4d603
 sha384-sri: sha384-cCVCZkAjYNxaYKbM8lsArLznDF/SvMFr1jcZrvOpSTCa0W40ZAdLzHCEulnUa5i7
 size_bytes: 4558696
@@ -65,7 +65,7 @@ Checked 89 packages in 2ms
       "summary": "Command exited 0 (19.0 ms).",
       "detail": {
         "command": [
-          "/Users/danielsarmiento/.gemini/antigravity/worktrees/ClinicalPrism/desktop_ui_regression_gate/.venv/bin/ruff",
+          "<repo_root>/.venv/bin/ruff",
           "check",
           "."
         ],
@@ -83,7 +83,7 @@ Checked 89 packages in 2ms
       "summary": "Command exited 0 (15.6 ms).",
       "detail": {
         "command": [
-          "/Users/danielsarmiento/.gemini/antigravity/worktrees/ClinicalPrism/desktop_ui_regression_gate/.venv/bin/ruff",
+          "<repo_root>/.venv/bin/ruff",
           "format",
           "--check",
           "."
@@ -102,7 +102,7 @@ Checked 89 packages in 2ms
       "summary": "Command exited 0 (116.1 ms).",
       "detail": {
         "command": [
-          "/Users/danielsarmiento/.gemini/antigravity/worktrees/ClinicalPrism/desktop_ui_regression_gate/.venv/bin/lint-imports"
+          "<repo_root>/.venv/bin/lint-imports"
         ],
         "output_tail": [
           "Data platform submodules are independent KEPT",
@@ -125,7 +125,7 @@ Checked 89 packages in 2ms
       "summary": "Command exited 0 (7522.8 ms).",
       "detail": {
         "command": [
-          "/Users/danielsarmiento/.gemini/antigravity/worktrees/ClinicalPrism/desktop_ui_regression_gate/.venv/bin/python",
+          "<repo_root>/.venv/bin/python",
           "-m",
           "pytest",
           "-v",
@@ -184,7 +184,7 @@ Checked 89 packages in 2ms
         },
         "phrase_cache": {
           "schema_version": "1.0.0",
-          "path": "/Users/danielsarmiento/.gemini/antigravity/worktrees/ClinicalPrism/desktop_ui_regression_gate/.cache/terminology_phrase_cache.sqlite3",
+          "path": "<repo_root>/.cache/terminology_phrase_cache.sqlite3",
           "status": "clean",
           "total_rows": 15,
           "stale_rows": 0,
@@ -203,7 +203,7 @@ Checked 89 packages in 2ms
       "summary": "Command exited 0 (72702.1 ms).",
       "detail": {
         "command": [
-          "/Users/danielsarmiento/.gemini/antigravity/worktrees/ClinicalPrism/desktop_ui_regression_gate/.venv/bin/python",
+          "<repo_root>/.venv/bin/python",
           "-m",
           "pytest",
           "-v",
@@ -271,7 +271,7 @@ Checked 89 packages in 2ms
   ],
   "phrase_cache_status": {
     "schema_version": "1.0.0",
-    "path": "/Users/danielsarmiento/.gemini/antigravity/worktrees/ClinicalPrism/desktop_ui_regression_gate/.cache/terminology_phrase_cache.sqlite3",
+    "path": "<repo_root>/.cache/terminology_phrase_cache.sqlite3",
     "status": "clean",
     "total_rows": 15,
     "stale_rows": 0,

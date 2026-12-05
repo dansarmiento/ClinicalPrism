@@ -1,11 +1,11 @@
-# Milestone M2 Verification Receipt (Draft — Pre-Commit Phases 1–5)
+# Milestone M2 Verification Receipt (Frozen — Merged via 3d02fdd)
 
 - **Milestone ID**: `M2` — *dbt OMOP CDM v5.4, Kahn DQD Gate & Semantic Marts*
 - **Timestamp**: `2026-12-02T05:15:04Z`
 - **Database**: `clinicalprism` on `PostgreSQL 18.7 (Homebrew)`
 - **dbt Runtime**: `dbt-core 1.12.7` / `dbt-postgres 1.11.0`
 - **Python / uv**: `Python 3.12.16` / `uv` (`uv sync --locked`)
-- **C1 Manifest State**: Pre-commit (`--allow-dirty`), pending Phase 6 user Git commit and clean-tree freeze (`uv run clinicalprism-dbt update-manifest`)
+- **C1 Manifest State**: Phases 1–5 verified pre-commit below (`--allow-dirty`), subsequently frozen on a clean tree in commit `3d02fdd` via `uv run clinicalprism-dbt update-manifest` (and pinned to `env-manifest-m2-fe1d49f51391` at M3 data-freeze commit `910fc5a`)
 - **Status**: **PASSED** (Phases 1–5 remediated and verified; `0` blocking DQD errors; all offline and live `@pytest.mark.postgres` checks green)
 
 ---
@@ -90,4 +90,4 @@ All 7 final verification commands passed cleanly after all Phase 1–5 remediati
 - `uv run pytest -v -m postgres` (`11 passed, 126 deselected`)
 - `git status --short`
 
-*(Pending Phase 6 post-commit clean-tree C1 manifest freeze: `uv run clinicalprism-dbt update-manifest`.)*
+*(Clean-tree C1 manifest freeze completed in commit `3d02fdd` via `uv run clinicalprism-dbt update-manifest`.)*

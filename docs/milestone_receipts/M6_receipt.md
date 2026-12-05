@@ -1,8 +1,8 @@
 # Milestone M6 Verification Receipt (`M6 — Golden Evaluation Harness & 5-Ablation Research Lab`)
 
 > [!IMPORTANT]
-> **STATUS: FINAL — IDE RED-GATE VERIFIED & FROZEN**
-> Verified via cold-start adversarial audit (Gemini 4 Carbon) and native IDE Red-Gate prior to `--ff-only` merge to `main`. All metrics below incorporate every post-audit remediation (`CRITICAL-01..03`, `HIGH-01..04`, `MEDIUM-01..03`, `LOW-01`, plus final `CRITICAL-01` transitive module proxy, `MEDIUM-NEW-01` `A2 Arm A` projection, and `LOW-NEW-01` backticked p-value leak fixes) verified on `m6-dev-3x-v5`, `m6-dev-ablations-v6`, and `m6-holdout-v4` under `--adr-retest-ref ADR-0008-audit-remediation`.
+> **STATUS: FINAL — PRE-MERGE GATE VERIFIED & FROZEN**
+> Verified via independent cold-start adversarial audit and pre-merge verification gate prior to `--ff-only` merge to `main`. All metrics below incorporate every post-audit remediation (`CRITICAL-01..03`, `HIGH-01..04`, `MEDIUM-01..03`, `LOW-01`, plus final `CRITICAL-01` transitive module proxy, `MEDIUM-NEW-01` `A2 Arm A` projection, and `LOW-NEW-01` backticked p-value leak fixes) verified on `m6-dev-3x-v5`, `m6-dev-ablations-v6`, and `m6-holdout-v4` under `--adr-retest-ref ADR-0008-audit-remediation`.
 
 - **Date**: 2026-12-03
 - **Worktree / Branch**: `golden_evaluation_harness` (branched cleanly from `main` @ `1cf77ea`)

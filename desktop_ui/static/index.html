@@ -64,9 +64,28 @@
                 <span class="popover-label">Chart Engine</span>
                 <span id="plotly-status-badge" class="status-pill status-pill--neutral">Lazy</span>
               </div>
+              <div class="popover-meta-row">
+                <span class="popover-label">Local LLM</span>
+                <span id="llm-status-badge" class="status-pill status-pill--neutral">Checking...</span>
+              </div>
+              <div class="popover-meta-row">
+                <span class="popover-label">LLM Model</span>
+                <code id="llm-model-badge" class="popover-code">—</code>
+              </div>
+              <div class="popover-meta-row">
+                <span class="popover-label">Last Turn</span>
+                <span id="llm-turn-summary" class="popover-summary-text">—</span>
+              </div>
             </div>
             <div class="popover-section">
               <span class="section-eyebrow">Runtime Options</span>
+              <div class="popover-control-row">
+                <label class="popover-label" for="execution-mode-select">Execution Mode</label>
+                <select id="execution-mode-select" class="select-input select-compact" aria-label="Execution mode">
+                  <option value="agentic">Agentic (Local LLM)</option>
+                  <option value="deterministic">Deterministic</option>
+                </select>
+              </div>
               <div class="popover-control-row">
                 <label class="popover-label" for="cache-mode-select">Query Cache</label>
                 <select id="cache-mode-select" class="select-input select-compact" aria-label="Cache mode">

@@ -52,6 +52,7 @@ def live_ui_server(tmp_path_factory: pytest.TempPathFactory):
         m6_artifacts_dir=m6_root,
         plotly_local_path=plotly_dir / "plotly.min.js",
         local_files_only=True,
+        default_execution_mode="deterministic",
     )
     srv_cfg = DesktopUIServerConfig(
         host="127.0.0.1",

@@ -527,6 +527,8 @@ class TurnDirective:
     requested_export_format: Literal["xlsx", "csv"] | None = None
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    llm_guardrail_fallback: bool = False
+    out_of_scope: bool = False
 
 
 def _canonicalize_clinical_phrase(phrase: str) -> str:
@@ -912,8 +914,14 @@ def _decompose_comparison_arm_text(
 class IntentTierRouter:
     """Stage 1 router classifying ConversationalOperation, AnalyticalTier & TurnDirective."""
 
-    def __init__(self, llm_client: OrchestratorLLMClient | None = None) -> None:
+    def __init__(
+        self,
+        llm_client: OrchestratorLLMClient | None = None,
+        *,
+        prefer_llm_routing: bool = False,
+    ) -> None:
         self._llm_client = llm_client
+        self._prefer_llm_routing = prefer_llm_routing
 
     def route(
         self,
@@ -1157,32 +1165,140 @@ class IntentTierRouter:
                 "cohort without refinement or breakdown cues."
             )
 
-        if explicit_operation is None and confidence < 0.70 and self._llm_client is not None:
-            llm_resp = self._llm_client.route_intent(
-                user_query=query,
-                prior_state=prior_state,
+        is_fast_path = (
+            explicit_operation is not None
+            or bool(_UNDO_RE.search(query))
+            or bool(_EXPLAIN_RE.search(query))
+            or (
+                bool(_EXPORT_RE.search(query)) and not bool(_ROSTER_GENERATION_CUE_RE.search(query))
             )
-            operation = llm_resp.operation
-            analytical_tier = llm_resp.analytical_tier
-            rationale = f"LLM-assisted routing: {llm_resp.routing_rationale}"
-            confidence = 0.85
-            used_llm = True
-            prompt_tokens = llm_resp.prompt_tokens
-            completion_tokens = llm_resp.completion_tokens
+            or operation == ConversationalOperation.CHART_REQUEST
+        )
+        llm_guardrail_fallback = False
+        out_of_scope = False
 
-        if operation in (
+        if (
+            explicit_operation is None
+            and self._llm_client is not None
+            and ((self._prefer_llm_routing and not is_fast_path) or confidence < 0.70)
+        ):
+            try:
+                llm_resp = self._llm_client.route_intent(
+                    user_query=query,
+                    prior_state=prior_state,
+                )
+            except ValueError:
+                llm_guardrail_fallback = True
+            else:
+                operation = llm_resp.operation
+                analytical_tier = llm_resp.analytical_tier
+                rationale = f"LLM-assisted routing: {llm_resp.routing_rationale}"
+                confidence = 0.90 if llm_resp.has_structured_extraction else 0.85
+                used_llm = True
+                prompt_tokens = llm_resp.prompt_tokens
+                completion_tokens = llm_resp.completion_tokens
+                out_of_scope = bool(llm_resp.out_of_scope)
+
+                if llm_resp.has_structured_extraction:
+                    inclusion_phrases = [
+                        _canonicalize_clinical_phrase(p)
+                        for p in llm_resp.inclusion_phrases
+                        if p.strip()
+                    ]
+                    exclusion_phrases = [
+                        _canonicalize_clinical_phrase(p)
+                        for p in llm_resp.exclusion_phrases
+                        if p.strip()
+                    ]
+                    arm_phrases = [
+                        _canonicalize_clinical_phrase(p) for p in llm_resp.arm_phrases if p.strip()
+                    ]
+                    complement_arm_indices = tuple(
+                        i for i in llm_resp.complement_arm_indices if 0 <= i < len(arm_phrases)
+                    )
+                    outcome_phrase = (
+                        _canonicalize_clinical_phrase(llm_resp.outcome_phrase)
+                        if llm_resp.outcome_phrase and llm_resp.outcome_phrase.strip()
+                        else None
+                    )
+                    min_age = llm_resp.min_age
+                    max_age = llm_resp.max_age
+                    genders = tuple(
+                        g for g in llm_resp.allowed_gender_concept_ids if g in (8507, 8532)
+                    )
+                    start_date = llm_resp.start_date
+                    end_date = llm_resp.end_date
+                    dims = llm_resp.breakdown_dimensions
+                    if llm_resp.requested_granularity is not None:
+                        granularity = llm_resp.requested_granularity
+                        if "year_month" not in dims:
+                            dims = (*dims, "year_month")
+                    else:
+                        granularity = None
+                    if (
+                        operation == ConversationalOperation.EXPORT_REQUEST
+                        and requested_export_format is None
+                    ):
+                        requested_export_format = llm_resp.requested_export_format or (
+                            "csv" if re.search(r"\bcsv\b", query, re.IGNORECASE) else "xlsx"
+                        )
+
+                    has_demographic_or_date_mod = any(
+                        [
+                            min_age is not None,
+                            max_age is not None,
+                            bool(genders),
+                            start_date is not None,
+                            end_date is not None,
+                        ]
+                    )
+                    is_pure_modifier_turn = (
+                        not inclusion_phrases
+                        and not exclusion_phrases
+                        and not arm_phrases
+                        and outcome_phrase is None
+                        and (has_demographic_or_date_mod or bool(dims) or granularity is not None)
+                    )
+
+                    if prior_state is None:
+                        topic_pivot = False
+                    elif operation == ConversationalOperation.NEW_ANALYSIS:
+                        topic_pivot = True
+                    elif llm_resp.topic_pivot is not None:
+                        topic_pivot = llm_resp.topic_pivot
+                    elif operation in (
+                        ConversationalOperation.LINE_LIST,
+                        ConversationalOperation.COMPARE_ARMS,
+                    ):
+                        topic_pivot = bool(
+                            inclusion_phrases
+                            and not _REFINE_CUE_RE.search(query)
+                            and not _shares_locked_entity_tokens(
+                                tuple(inclusion_phrases),
+                                locked,
+                                active_concept_set_ids=active_c4_ids,
+                            )
+                        )
+                    else:
+                        topic_pivot = False
+
+        if out_of_scope or operation in (
             ConversationalOperation.UNDO_STEP,
             ConversationalOperation.EXPLAIN_PRIOR,
             ConversationalOperation.CHART_REQUEST,
             ConversationalOperation.EXPORT_REQUEST,
         ):
-            # Never pass undo/explain/chart/export text as clinical phrases
+            # Never pass undo/explain/chart/export/out-of-scope text as clinical phrases
             inclusion_phrases = []
             exclusion_phrases = []
             arm_phrases = []
             complement_arm_indices = ()
             outcome_phrase = None
             is_pure_modifier_turn = False
+            if out_of_scope:
+                dims = ()
+                granularity = None
+                topic_pivot = False
 
         decision = IntentRoutingDecision(
             operation=operation,
@@ -1211,6 +1327,8 @@ class IntentTierRouter:
             requested_export_format=requested_export_format,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            llm_guardrail_fallback=llm_guardrail_fallback,
+            out_of_scope=out_of_scope,
         )
 
 

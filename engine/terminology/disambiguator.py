@@ -69,6 +69,8 @@ class LLMDisambiguationDecision:
     confidence_band: ConfidenceBand
     selected_concept_ids: tuple[int, ...]
     rationale: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
 
 
 @runtime_checkable
@@ -98,6 +100,9 @@ class DisambiguationOutcome:
     is_composite_panel: bool = False
     tier_used: int = 1
     llm_selected: bool = False
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    llm_guardrail_fallback: bool = False
 
 
 def _validate_llm_decision(
@@ -336,11 +341,13 @@ class ClinicalDisambiguator:
         *,
         llm_client: TerminologyLLMClient | None = None,
         max_candidates: int = 15,
+        fallback_on_llm_error: bool = False,
     ) -> None:
         self._repo = repository
         self._retriever = retriever
         self._llm_client = llm_client
         self._max_candidates = max_candidates
+        self._fallback_on_llm_error = fallback_on_llm_error
 
     @property
     def llm_mode(self) -> str:
@@ -467,29 +474,48 @@ class ClinicalDisambiguator:
             )
 
         # 4. Optional pluggable LLM disambiguator (strict Zero ID Invention + H-6 guardrails)
+        llm_pt = 0
+        llm_ct = 0
+        llm_guardrail_fallback = False
         if self._llm_client is not None:
-            decision = self._llm_client.select_candidates(
-                entity_span=entity.raw_span,
-                context_text=entity.context_text,
-                inferred_domain=entity.inferred_domain,
-                candidates=bounded,
-            )
-            selected = _validate_llm_decision(decision, bounded)
-            if decision.confidence_band == ConfidenceBand.ABSTAIN:
+            decision: LLMDisambiguationDecision | None = None
+            try:
+                decision = self._llm_client.select_candidates(
+                    entity_span=entity.raw_span,
+                    context_text=entity.context_text,
+                    inferred_domain=entity.inferred_domain,
+                    candidates=bounded,
+                )
+                llm_pt = max(0, int(decision.prompt_tokens))
+                llm_ct = max(0, int(decision.completion_tokens))
+                selected = _validate_llm_decision(decision, bounded)
+            except (TerminologyGuardrailError, ValueError):
+                if not self._fallback_on_llm_error:
+                    raise
+                if decision is not None:
+                    llm_pt = max(0, int(decision.prompt_tokens))
+                    llm_ct = max(0, int(decision.completion_tokens))
+                llm_guardrail_fallback = True
+            else:
+                if decision.confidence_band == ConfidenceBand.ABSTAIN:
+                    return DisambiguationOutcome(
+                        confidence_band=ConfidenceBand.ABSTAIN,
+                        selected_candidates=(),
+                        provenance_candidates=(),
+                        tier_used=bundle.tier_used,
+                        llm_selected=True,
+                        prompt_tokens=llm_pt,
+                        completion_tokens=llm_ct,
+                    )
                 return DisambiguationOutcome(
-                    confidence_band=ConfidenceBand.ABSTAIN,
-                    selected_candidates=(),
-                    provenance_candidates=(),
+                    confidence_band=decision.confidence_band,
+                    selected_candidates=selected,
+                    provenance_candidates=selected,
                     tier_used=bundle.tier_used,
                     llm_selected=True,
+                    prompt_tokens=llm_pt,
+                    completion_tokens=llm_ct,
                 )
-            return DisambiguationOutcome(
-                confidence_band=decision.confidence_band,
-                selected_candidates=selected,
-                provenance_candidates=selected,
-                tier_used=bundle.tier_used,
-                llm_selected=True,
-            )
 
         # 5. Tier 2 Epistemic Gate: C-1 & M-2 — emit provisional HIGH if clinically grounded
         # (Stage 5 verifies live cohort count to finalize HIGH >0 vs ZERO_COHORT ==0).
@@ -501,6 +527,9 @@ class ClinicalDisambiguator:
                     selected_candidates=(),
                     provenance_candidates=(),
                     tier_used=2,
+                    prompt_tokens=llm_pt,
+                    completion_tokens=llm_ct,
+                    llm_guardrail_fallback=llm_guardrail_fallback,
                 )
             # Filter to candidates preserving any discriminating qualifiers (e.g., "1", "2",
             # "gestational") if at least one Tier 2 candidate satisfies them.
@@ -533,6 +562,9 @@ class ClinicalDisambiguator:
                 selected_candidates=(chosen,),
                 provenance_candidates=(chosen,),
                 tier_used=2,
+                prompt_tokens=llm_pt,
+                completion_tokens=llm_ct,
+                llm_guardrail_fallback=llm_guardrail_fallback,
             )
 
         # 6. Tier 1 Cross-Domain Collision Check (M-6 tightened margin)
@@ -557,6 +589,9 @@ class ClinicalDisambiguator:
                     selected_candidates=ambiguous_set,
                     provenance_candidates=ambiguous_set,
                     tier_used=1,
+                    prompt_tokens=llm_pt,
+                    completion_tokens=llm_ct,
+                    llm_guardrail_fallback=llm_guardrail_fallback,
                 )
 
         # 7. C-4 Populated Measurement Leaf Preference (never 0-patient HIGH abstract Measurement)
@@ -567,6 +602,9 @@ class ClinicalDisambiguator:
                 selected_candidates=selected_meas,
                 provenance_candidates=selected_meas,
                 tier_used=1,
+                prompt_tokens=llm_pt,
+                completion_tokens=llm_ct,
+                llm_guardrail_fallback=llm_guardrail_fallback,
             )
 
         return DisambiguationOutcome(
@@ -574,4 +612,7 @@ class ClinicalDisambiguator:
             selected_candidates=(top1,),
             provenance_candidates=(top1,),
             tier_used=1,
+            prompt_tokens=llm_pt,
+            completion_tokens=llm_ct,
+            llm_guardrail_fallback=llm_guardrail_fallback,
         )

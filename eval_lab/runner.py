@@ -20,8 +20,8 @@ from engine.orchestrator import (
 from engine.orchestrator.config import OrchestratorConfig
 from engine.orchestrator.llm import OrchestratorLLMClient
 from engine.orchestrator.safety_gate import ExecutionBackend
-from engine.presentation import PresentationLLMClient
-from engine.terminology import ConceptResolver, TerminologyConfig
+from engine.presentation import NarrativeSynthesisMode, PresentationConfig, PresentationLLMClient
+from engine.terminology import ConceptResolver, TerminologyConfig, TerminologyLLMClient
 from eval_lab.adjudicator import (
     ArmRunRecord,
     adjudicate_ablation_pair,
@@ -58,6 +58,7 @@ from eval_lab.schemas import (
     HoldoutSeal,
     LeakageAuditReport,
     ParetoArmMetrics,
+    RunLLMTelemetrySummary,
 )
 
 DEFAULT_DEV_BENCHMARK_PATH = REPO_ROOT / "eval_lab" / "dev" / "benchmark_dev.json"
@@ -142,16 +143,83 @@ def write_graded_metrics_json(
     *,
     cache_hits: int = 0,
     cache_misses: int = 0,
+    llm_telemetry: RunLLMTelemetrySummary | None = None,
 ) -> Path:
-    """Serialize GradedCaseMetrics sidecar records and cache counts to JSON."""
+    """Serialize GradedCaseMetrics sidecar records, cache counts, and LLM telemetry to JSON."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict[str, Any] = {
         "cache_hits": cache_hits,
         "cache_misses": cache_misses,
+        "llm_telemetry": llm_telemetry.model_dump(mode="json") if llm_telemetry else None,
         "metrics": [m.model_dump(mode="json") for m in metrics],
     }
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return path
+
+
+def _aggregate_run_llm_telemetry(
+    outputs: Sequence[ArmExecutionOutput],
+) -> RunLLMTelemetrySummary | None:
+    """Aggregate per-turn OrchestratorTurnResult.llm_telemetry across an arm pass."""
+    model_id: str | None = None
+    total_turns = 0
+    total_fast = 0
+    total_thinking = 0
+    escalated_turns = 0
+    stage2_fallbacks = 0
+    total_fallbacks = 0
+    prompt_tokens = 0
+    completion_tokens = 0
+    saw_llm = False
+
+    for out in outputs:
+        turn_res = out.turn_result
+        telem = getattr(turn_res, "llm_telemetry", None)
+        if telem is not None and telem.calls:
+            prompt_tokens += sum(int(c.prompt_tokens) for c in telem.calls)
+            completion_tokens += sum(int(c.completion_tokens) for c in telem.calls)
+        else:
+            prompt_tokens += int(turn_res.prompt_tokens)
+            completion_tokens += int(turn_res.completion_tokens)
+        if telem is None:
+            continue
+        has_calls = (
+            telem.fast_call_count > 0
+            or telem.thinking_call_count > 0
+            or telem.guardrail_fallback_count > 0
+            or bool(telem.calls)
+        )
+        if has_calls or telem.model_id is not None:
+            saw_llm = True
+        if telem.model_id and model_id is None:
+            model_id = telem.model_id
+        total_turns += 1
+        total_fast += int(telem.fast_call_count)
+        total_thinking += int(telem.thinking_call_count)
+        if telem.thinking_escalated:
+            escalated_turns += 1
+        total_fallbacks += int(telem.guardrail_fallback_count)
+        stage2_fallbacks += sum(
+            1
+            for call in telem.calls
+            if call.stage_name == "stage2_concept_and_state" and call.guardrail_fallback
+        )
+
+    if not saw_llm and prompt_tokens == 0 and completion_tokens == 0:
+        return None
+
+    return RunLLMTelemetrySummary(
+        model_id=model_id,
+        total_turns=total_turns,
+        total_fast_calls=total_fast,
+        total_thinking_calls=total_thinking,
+        thinking_escalated_turns=escalated_turns,
+        stage2_guardrail_fallback_count=stage2_fallbacks,
+        total_guardrail_fallback_count=total_fallbacks,
+        total_prompt_tokens=prompt_tokens,
+        total_completion_tokens=completion_tokens,
+        total_tokens=prompt_tokens + completion_tokens,
+    )
 
 
 def read_c10_jsonl(path: Path) -> tuple[AblationEvidenceBundle, ...]:
@@ -241,6 +309,7 @@ class SingleArmRunResult:
     cache_hit_rate: float
     cache_hits: int = 0
     cache_misses: int = 0
+    llm_telemetry: RunLLMTelemetrySummary | None = None
 
 
 class EvaluationRunner:
@@ -254,7 +323,9 @@ class EvaluationRunner:
         concept_resolver: Any | None = None,
         llm_client: OrchestratorLLMClient | None = None,
         presentation_llm_client: PresentationLLMClient | None = None,
+        terminology_llm_client: TerminologyLLMClient | None = None,
         plotly_llm_client: PlotlyCodegenLLMClient | None = None,
+        presentation_config: PresentationConfig | None = None,
         sql_generation_mode: SQLGenerationMode = SQLGenerationMode.DETERMINISTIC_FIRST,
         local_files_only: bool = True,
     ) -> None:
@@ -263,7 +334,16 @@ class EvaluationRunner:
         self._concept_resolver = concept_resolver
         self._llm_client = llm_client
         self._presentation_llm_client = presentation_llm_client
+        self._terminology_llm_client = terminology_llm_client
         self._plotly_llm_client = plotly_llm_client
+        if presentation_config is not None:
+            self._presentation_config: PresentationConfig | None = presentation_config
+        elif presentation_llm_client is not None:
+            self._presentation_config = PresentationConfig(
+                narrative_mode=NarrativeSynthesisMode.LLM_WITH_AUDIT_FALLBACK
+            )
+        else:
+            self._presentation_config = None
         self._sql_generation_mode = sql_generation_mode
         self._local_files_only = local_files_only
 
@@ -326,6 +406,7 @@ class EvaluationRunner:
                 backend=self._backend,
                 llm_client=self._llm_client,
                 presentation_llm_client=self._presentation_llm_client,
+                presentation_config=self._presentation_config,
             )
             try:
                 for case in suite.cases:
@@ -376,7 +457,9 @@ class EvaluationRunner:
             active_resolver = ConceptResolver(
                 manifest=self._isolation.manifest,
                 config=TerminologyConfig(cache_path=workspace.phrase_cache_path),
+                llm_client=self._terminology_llm_client,
                 local_files_only=self._local_files_only,
+                fallback_on_llm_error=(self._terminology_llm_client is not None),
             )
 
         owns_backend = self._backend is None
@@ -410,6 +493,9 @@ class EvaluationRunner:
                         concept_resolver=active_resolver,
                         llm_client=self._llm_client,
                         presentation_llm_client=self._presentation_llm_client,
+                        terminology_llm_client=self._terminology_llm_client,
+                        presentation_config=self._presentation_config,
+                        fallback_on_llm_error=(self._terminology_llm_client is not None),
                         sql_generation_mode=self._sql_generation_mode,
                         local_files_only=self._local_files_only,
                     )
@@ -468,6 +554,16 @@ class EvaluationRunner:
             cache_hit_rate=hit_rate,
             cache_hits=total_hits,
             cache_misses=total_misses,
+            llm_telemetry=_aggregate_run_llm_telemetry(outputs),
+        )
+
+    def _build_default_resolver(self, workspace: RunIsolationWorkspace) -> ConceptResolver:
+        return ConceptResolver(
+            manifest=self._isolation.manifest,
+            config=TerminologyConfig(cache_path=workspace.phrase_cache_path),
+            llm_client=self._terminology_llm_client,
+            local_files_only=self._local_files_only,
+            fallback_on_llm_error=(self._terminology_llm_client is not None),
         )
 
     def run_champion_passes(
@@ -486,11 +582,7 @@ class EvaluationRunner:
         owns_resolver = self._concept_resolver is None and shared_resolver is None
         resolver = shared_resolver or self._concept_resolver
         if resolver is None:
-            resolver = ConceptResolver(
-                manifest=self._isolation.manifest,
-                config=TerminologyConfig(cache_path=workspace.phrase_cache_path),
-                local_files_only=self._local_files_only,
-            )
+            resolver = self._build_default_resolver(workspace)
 
         pass_runs: list[SingleArmRunResult] = []
         try:
@@ -514,6 +606,7 @@ class EvaluationRunner:
                     ),
                     cache_hits=res.cache_hits,
                     cache_misses=res.cache_misses,
+                    llm_telemetry=res.llm_telemetry,
                 )
                 pass_runs.append(res)
         finally:
@@ -529,6 +622,25 @@ class EvaluationRunner:
             summary.model_dump_json(indent=2) + "\n",
             encoding="utf-8",
         )
+        if any(r.llm_telemetry is not None for r in pass_runs):
+            telem_payload = {
+                "manifest_id": self._isolation.manifest.manifest_id,
+                "split": suite.split.value,
+                "passes": [
+                    {
+                        "repeat_index": r.repeat_index,
+                        "cache_mode": r.cache_mode.value,
+                        "llm_telemetry": (
+                            r.llm_telemetry.model_dump(mode="json") if r.llm_telemetry else None
+                        ),
+                    }
+                    for r in pass_runs
+                ],
+            }
+            workspace.artifact_path("champion_llm_telemetry.json").write_text(
+                json.dumps(telem_payload, indent=2) + "\n",
+                encoding="utf-8",
+            )
         return summary, tuple(pass_runs)
 
     def run_champion_3x(
@@ -567,11 +679,7 @@ class EvaluationRunner:
         owns_resolver = self._concept_resolver is None
         resolver = self._concept_resolver
         if resolver is None:
-            resolver = ConceptResolver(
-                manifest=self._isolation.manifest,
-                config=TerminologyConfig(cache_path=workspace.phrase_cache_path),
-                local_files_only=self._local_files_only,
-            )
+            resolver = self._build_default_resolver(workspace)
 
         try:
             if champion_cold is None:
@@ -615,6 +723,7 @@ class EvaluationRunner:
                         workspace.artifact_path(f"{spec.arm_id.lower()}_metrics.json"),
                         cache_hits=res.cache_hits,
                         cache_misses=res.cache_misses,
+                        llm_telemetry=res.llm_telemetry,
                     )
                     # Tag champion bundles with matching AblationId for clean paired comparison
                     tagged_champ_bundles = tuple(
@@ -698,11 +807,7 @@ class EvaluationRunner:
         owns_resolver = self._concept_resolver is None
         resolver = self._concept_resolver
         if resolver is None:
-            resolver = ConceptResolver(
-                manifest=self._isolation.manifest,
-                config=TerminologyConfig(cache_path=workspace.phrase_cache_path),
-                local_files_only=self._local_files_only,
-            )
+            resolver = self._build_default_resolver(workspace)
 
         champ_spec = get_champion_arm_spec(AblationId.A1)
         try:

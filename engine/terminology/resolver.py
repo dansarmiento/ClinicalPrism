@@ -32,6 +32,9 @@ class ResolutionResult:
     cache_mode: CacheMode
     tier_used: int
     latency_ms: float
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    llm_guardrail_fallback: bool = False
 
 
 def load_environment_manifest(manifest_path: Path | None = None) -> EnvironmentManifest:
@@ -53,6 +56,7 @@ class ConceptResolver:
         llm_client: TerminologyLLMClient | None = None,
         config: TerminologyConfig | None = None,
         local_files_only: bool = True,
+        fallback_on_llm_error: bool = False,
     ) -> None:
         self._config = config or TerminologyConfig()
         self._manifest = manifest
@@ -78,6 +82,7 @@ class ConceptResolver:
             self._repo,
             self._retriever,
             llm_client=llm_client,
+            fallback_on_llm_error=fallback_on_llm_error,
         )
         self._rollup = ConceptRollupEngine(self._repo, self._config)
 
@@ -190,12 +195,13 @@ class ConceptResolver:
             resolution_mode=resolution_mode,
         )
 
-        self._cache.put(
-            cache_key,
-            manifest_id=self._manifest.manifest_id,
-            contract=contract,
-            cache_mode=cache_mode,
-        )
+        if not outcome.llm_guardrail_fallback:
+            self._cache.put(
+                cache_key,
+                manifest_id=self._manifest.manifest_id,
+                contract=contract,
+                cache_mode=cache_mode,
+            )
 
         elapsed_ms = round((time.perf_counter() - start_ts) * 1000.0, 3)
         return ResolutionResult(
@@ -206,6 +212,9 @@ class ConceptResolver:
             cache_mode=cache_mode,
             tier_used=outcome.tier_used,
             latency_ms=elapsed_ms,
+            prompt_tokens=outcome.prompt_tokens,
+            completion_tokens=outcome.completion_tokens,
+            llm_guardrail_fallback=outcome.llm_guardrail_fallback,
         )
 
     def resolve_phrase(

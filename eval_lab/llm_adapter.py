@@ -27,6 +27,8 @@ from engine.orchestrator import (
     ConversationalOperation,
     LLMIntentResponse,
     LLMSQLResponse,
+    LocalLLMConfig,
+    LocalOpenAICompatLLMClient,
 )
 from engine.presentation import LLMNarrativeResponse
 
@@ -44,7 +46,7 @@ def _strip_code_fence(text: str) -> str:
 class LLMProviderConfig(StrictContractModel):
     """Runtime configuration for optional external/local LLM evaluation runs."""
 
-    provider: Literal["none", "openai_compat", "gemini"] = "none"
+    provider: Literal["none", "openai_compat", "gemini", "local_gemma4"] = "none"
     model_id: str = Field(default="unconfigured", min_length=1)
     base_url: str | None = None
     temperature: StrictFiniteFloat = Field(default=0.0, ge=0.0, le=2.0)
@@ -119,7 +121,7 @@ class StdlibHTTPLLMClient:
     """Zero-dependency stdlib urllib adapter implementing Orchestrator, Presentation & A4 LLM."""
 
     def __init__(self, config: LLMProviderConfig, *, api_key: str | None = None) -> None:
-        if config.provider == "none":
+        if config.provider in ("none", "local_gemma4"):
             raise ValueError(
                 "StdlibHTTPLLMClient requires provider in {'openai_compat', 'gemini'}."
             )
@@ -452,11 +454,89 @@ class ScriptedAblationLLMClient:
         return self._pop_or_last(self.plotly_code_responses, "plotly_code_responses")
 
 
+class LocalGemma4PlotlyCodegenClient:
+    """Loopback-safe Plotly codegen wrapper delegating transport/retry/telemetry to local client."""
+
+    def __init__(self, client: LocalOpenAICompatLLMClient) -> None:
+        self._client = client
+
+    @property
+    def model_id(self) -> str:
+        return self._client.model_id
+
+    def generate_plotly_python(
+        self,
+        *,
+        user_query: str,
+        columns: Sequence[str],
+        row_count: int,
+        sample_rows: Sequence[dict[str, Any]],
+        stat_summary: str,
+    ) -> LLMPlotlyCodeResponse:
+        sys_p = (
+            "Write a self-contained Python script using plotly.express or plotly.graph_objects. "
+            "Read JSON from PAYLOAD (keys: columns, rows, stats) and print(fig.to_json()). "
+            "Return Python code only."
+        )
+        usr_p = json.dumps(
+            {
+                "user_query": user_query,
+                "columns": list(columns),
+                "row_count": row_count,
+                "sample_rows": list(sample_rows[:5]),
+                "stat_summary": stat_summary,
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        cleaned, pt, ct, _ = self._client.chat_completion_text(
+            stage_name="a4_plotly_codegen",
+            method="generate_plotly_python",
+            system_prompt=sys_p,
+            user_payload=usr_p,
+            enable_thinking=False,
+            max_tokens=1024,
+        )
+        return LLMPlotlyCodeResponse(
+            python_code=_strip_code_fence(cleaned),
+            prompt_tokens=pt,
+            completion_tokens=ct,
+        )
+
+
+def build_local_gemma4_llm_client(
+    config: LocalLLMConfig | None = None,
+    *,
+    resolve_keychain: bool = False,
+    base_url: str | None = None,
+    model_id: str | None = None,
+    api_key: str | None = None,
+) -> LocalOpenAICompatLLMClient:
+    """Build LocalOpenAICompatLLMClient implementing Stage 1/4/5, Stage 2, and Stage 6 protocols."""
+    cfg = config or LocalLLMConfig.from_env(
+        base_url=base_url,
+        model_id=model_id,
+        api_key=api_key,
+        resolve_keychain=resolve_keychain,
+    )
+    return LocalOpenAICompatLLMClient(cfg)
+
+
+def build_local_gemma4_plotly_client(
+    client: LocalOpenAICompatLLMClient,
+) -> LocalGemma4PlotlyCodegenClient:
+    """Build loopback-safe A4 Arm A Plotly codegen client wrapping LocalOpenAICompatLLMClient."""
+    return LocalGemma4PlotlyCodegenClient(client)
+
+
 __all__ = [
     "LLMPlotlyCodeResponse",
     "LLMProviderConfig",
+    "LocalGemma4PlotlyCodegenClient",
     "PlotlyCodegenLLMClient",
     "ScriptedAblationLLMClient",
     "StdlibHTTPLLMClient",
+    "build_local_gemma4_llm_client",
+    "build_local_gemma4_plotly_client",
     "resolve_llm_api_key",
 ]

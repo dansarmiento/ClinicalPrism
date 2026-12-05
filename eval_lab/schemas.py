@@ -314,6 +314,21 @@ class LeakageAuditReport(StrictContractModel):
     violations: tuple[str, ...] = ()
 
 
+class RunLLMTelemetrySummary(StrictContractModel):
+    """Aggregate run-level local/external LLM telemetry summary for M6 artifacts."""
+
+    model_id: str | None = None
+    total_turns: StrictInt = Field(default=0, ge=0)
+    total_fast_calls: StrictInt = Field(default=0, ge=0)
+    total_thinking_calls: StrictInt = Field(default=0, ge=0)
+    thinking_escalated_turns: StrictInt = Field(default=0, ge=0)
+    stage2_guardrail_fallback_count: StrictInt = Field(default=0, ge=0)
+    total_guardrail_fallback_count: StrictInt = Field(default=0, ge=0)
+    total_prompt_tokens: StrictInt = Field(default=0, ge=0)
+    total_completion_tokens: StrictInt = Field(default=0, ge=0)
+    total_tokens: StrictInt = Field(default=0, ge=0)
+
+
 __all__ = [
     "AblationPairComparison",
     "BenchmarkCase",
@@ -331,5 +346,6 @@ __all__ = [
     "LeakageAuditReport",
     "McNemarResult",
     "ParetoArmMetrics",
+    "RunLLMTelemetrySummary",
     "ScalarValue",
 ]

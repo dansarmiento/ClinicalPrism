@@ -21,6 +21,7 @@ from engine.orchestrator import (
     AttemptDiagnostic,
     IntentRoutingDecision,
     TabularResultSet,
+    TurnLLMTelemetry,
 )
 
 
@@ -41,6 +42,8 @@ class StoredTurnRecord(StrictContractModel):
     stage_waterfall: tuple[StageTelemetryEntry, ...] = ()
     attempt_diagnostics: tuple[AttemptDiagnostic, ...] = ()
     tabular_result: TabularResultSet | None = None
+    llm_telemetry: TurnLLMTelemetry | None = None
+    short_circuit_reason: str | None = None
 
 
 @runtime_checkable

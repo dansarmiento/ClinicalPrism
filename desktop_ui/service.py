@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import os
 import re
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,13 +47,20 @@ from engine.contracts import CacheMode, DQAuditSummary, DQCaveat, ResponseStatus
 from engine.orchestrator import (
     ClinicalPrismOrchestrator,
     ConversationalOperation,
+    LLMHealthStatus,
+    LocalLLMConfig,
+    LocalOpenAICompatLLMClient,
+    OrchestratorAblationConfig,
     OrchestratorConfig,
     OrchestratorDatabaseConfig,
     OrchestratorTurnRequest,
     OrchestratorTurnResult,
+    SQLGenerationMode,
     SQLiteSessionStore,
     load_dq_audit_summary,
 )
+
+ExecutionMode = Literal["agentic", "deterministic"]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DESKTOP_CACHE_DIR = REPO_ROOT / ".cache" / "desktop_ui"
@@ -81,6 +89,10 @@ class NotFoundError(LookupError):
     """Raised when a requested session, turn, CSV scope, or M6 run is missing (maps to HTTP 404)."""
 
 
+class TurnBusyError(RuntimeError):
+    """Raised when a turn submission overlaps an active in-flight turn (maps to HTTP 409)."""
+
+
 @dataclass(frozen=True, slots=True)
 class DesktopUIServiceConfig:
     """Configuration for DesktopUIService runtime mode and local storage paths."""
@@ -91,6 +103,14 @@ class DesktopUIServiceConfig:
     m6_artifacts_dir: Path | None = DEFAULT_M6_ARTIFACT_ROOT
     plotly_local_path: Path = DEFAULT_PLOTLY_LOCAL_PATH
     local_files_only: bool = True
+    default_execution_mode: ExecutionMode | None = None
+    llm_config: LocalLLMConfig | None = None
+
+    @property
+    def effective_default_execution_mode(self) -> ExecutionMode:
+        if self.mode == "demo":
+            return "deterministic"
+        return self.default_execution_mode or "agentic"
 
 
 def _validate_session_id(session_id: str) -> str:
@@ -114,8 +134,16 @@ def _validate_positive_seq(value: int, name: str = "state_version") -> int:
     return int(value)
 
 
+def _validate_execution_mode(value: Any) -> ExecutionMode:
+    if not isinstance(value, str) or value not in ("agentic", "deterministic"):
+        raise InputValidationError("execution_mode must be 'agentic' or 'deterministic'.")
+    return value  # type: ignore[return-value]
+
+
 def build_live_orchestrator_config(
     environ: Mapping[str, str] | None = None,
+    *,
+    sql_generation_mode: SQLGenerationMode = SQLGenerationMode.DETERMINISTIC_FIRST,
 ) -> OrchestratorConfig:
     """Validate and forward PGHOST/PGPORT to Stage 2 ConceptResolver & Stage 5 Postgres."""
     env = os.environ if environ is None else environ
@@ -144,19 +172,53 @@ def build_live_orchestrator_config(
 
     return OrchestratorConfig(
         db=OrchestratorDatabaseConfig(host=pg_host, port=pg_port),
+        ablation=OrchestratorAblationConfig(sql_generation_mode=sql_generation_mode),
     )
 
 
 class DesktopUIService:
-    """Thread-safe facade over ClinicalPrismOrchestrator (or DemoOrchestratorAdapter)."""
+    """Thread-safe facade over paired ClinicalPrismOrchestrator (or DemoOrchestratorAdapter)."""
 
-    def __init__(self, config: DesktopUIServiceConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: DesktopUIServiceConfig | None = None,
+        *,
+        llm_client: LocalOpenAICompatLLMClient | None = None,
+        orchestrator_factory: (
+            Callable[
+                [
+                    ExecutionMode,
+                    SQLiteSessionStore,
+                    LocalOpenAICompatLLMClient | None,
+                ],
+                ClinicalPrismOrchestrator | DemoOrchestratorAdapter,
+            ]
+            | None
+        ) = None,
+    ) -> None:
         self._config = config or DesktopUIServiceConfig()
         self._executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=1,
             thread_name_prefix="clinicalprism-orch",
         )
-        self._orchestrator: ClinicalPrismOrchestrator | DemoOrchestratorAdapter | None = None
+        self._turn_lock = threading.Lock()
+        self._llm_config = self._config.llm_config or LocalLLMConfig.from_env(
+            resolve_keychain=(self._config.mode == "live")
+        )
+        self._llm_client: LocalOpenAICompatLLMClient | None = (
+            None
+            if self._config.mode == "demo"
+            else (llm_client or LocalOpenAICompatLLMClient(self._llm_config))
+        )
+        self._orchestrator_factory = orchestrator_factory
+        self._session_store: SQLiteSessionStore | None = None
+        self._demo_orchestrator: DemoOrchestratorAdapter | None = None
+        self._agentic_orchestrator: ClinicalPrismOrchestrator | DemoOrchestratorAdapter | None = (
+            None
+        )
+        self._deterministic_orchestrator: (
+            ClinicalPrismOrchestrator | DemoOrchestratorAdapter | None
+        ) = None
         self._cached_dq_summary: DQAuditSummary | None = load_dq_audit_summary()
         if self._config.mode == "demo":
             self._ledger: TurnLedger = (
@@ -181,20 +243,70 @@ class DesktopUIService:
         future = self._executor.submit(fn, *args, **kwargs)
         return future.result()
 
+    def _run_exclusive_turn_on_worker(
+        self,
+        fn: Callable[..., _T],
+        *args: Any,
+        **kwargs: Any,
+    ) -> _T:
+        if self._config.mode == "demo":
+            return self._run_on_worker(fn, *args, **kwargs)
+        if not self._turn_lock.acquire(blocking=False):
+            raise TurnBusyError(
+                "Another clinical analysis turn is currently in progress. "
+                "Wait for it to complete before submitting another request."
+            )
+        try:
+            return self._run_on_worker(fn, *args, **kwargs)
+        finally:
+            self._turn_lock.release()
+
     def _get_orchestrator_on_worker(
         self,
+        execution_mode: ExecutionMode,
     ) -> ClinicalPrismOrchestrator | DemoOrchestratorAdapter:
-        if self._orchestrator is None:
-            if self._config.mode == "demo":
-                self._orchestrator = DemoOrchestratorAdapter()
+        if self._config.mode == "demo":
+            if self._demo_orchestrator is None:
+                self._demo_orchestrator = DemoOrchestratorAdapter()
+            return self._demo_orchestrator
+
+        if self._session_store is None:
+            sess_path = self._config.session_db_path or DEFAULT_SESSION_DB_PATH
+            self._session_store = SQLiteSessionStore(sess_path)
+
+        if execution_mode == "agentic":
+            if self._agentic_orchestrator is None:
+                if self._orchestrator_factory is not None:
+                    self._agentic_orchestrator = self._orchestrator_factory(
+                        "agentic", self._session_store, self._llm_client
+                    )
+                else:
+                    self._agentic_orchestrator = ClinicalPrismOrchestrator(
+                        config=build_live_orchestrator_config(
+                            sql_generation_mode=SQLGenerationMode.LLM_PRIMARY
+                        ),
+                        session_store=self._session_store,
+                        llm_client=self._llm_client,
+                        presentation_llm_client=self._llm_client,
+                        terminology_llm_client=self._llm_client,
+                        local_files_only=self._config.local_files_only,
+                    )
+            return self._agentic_orchestrator
+
+        if self._deterministic_orchestrator is None:
+            if self._orchestrator_factory is not None:
+                self._deterministic_orchestrator = self._orchestrator_factory(
+                    "deterministic", self._session_store, None
+                )
             else:
-                sess_path = self._config.session_db_path or DEFAULT_SESSION_DB_PATH
-                self._orchestrator = ClinicalPrismOrchestrator(
-                    config=build_live_orchestrator_config(),
-                    session_store=SQLiteSessionStore(sess_path),
+                self._deterministic_orchestrator = ClinicalPrismOrchestrator(
+                    config=build_live_orchestrator_config(
+                        sql_generation_mode=SQLGenerationMode.DETERMINISTIC_FIRST
+                    ),
+                    session_store=self._session_store,
                     local_files_only=self._config.local_files_only,
                 )
-        return self._orchestrator
+        return self._deterministic_orchestrator
 
     def _dq_summary(self) -> DQAuditSummary | None:
         return self._cached_dq_summary
@@ -326,6 +438,7 @@ class DesktopUIService:
             has_full_csv=has_full_csv,
             full_row_count=full_count,
             preview_row_count=preview_count,
+            llm_telemetry=record.llm_telemetry,
         )
         return TurnViewPayload(
             session_id=record.session_id,
@@ -347,6 +460,7 @@ class DesktopUIService:
             tier2=tier2,
             tier3=tier3,
             requested_export_format=effective_export_format,
+            short_circuit_reason=record.short_circuit_reason,
         )
 
     def _execute_turn_on_worker(
@@ -357,8 +471,10 @@ class DesktopUIService:
         cache_mode: CacheMode,
         explicit_operation: ConversationalOperation | None,
         target_undo_version: int | None,
+        execution_mode: ExecutionMode | None = None,
     ) -> TurnViewPayload:
-        orch = self._get_orchestrator_on_worker()
+        eff_mode = execution_mode or self._config.effective_default_execution_mode
+        orch = self._get_orchestrator_on_worker(eff_mode)
         prior_c5_ver = self._ledger.get_latest_c5_version(session_id)
         turn_index = self._ledger.next_turn_index(session_id)
         req = OrchestratorTurnRequest(
@@ -407,6 +523,8 @@ class DesktopUIService:
             stage_waterfall=turn_res.stage_waterfall,
             attempt_diagnostics=turn_res.attempt_diagnostics,
             tabular_result=turn_res.tabular_result,
+            llm_telemetry=turn_res.llm_telemetry,
+            short_circuit_reason=turn_res.short_circuit_reason,
         )
         self._ledger.save_turn(record)
         return self._build_turn_payload(
@@ -421,6 +539,7 @@ class DesktopUIService:
         session_id: str,
         target_c5_version: int,
         cache_mode: CacheMode,
+        execution_mode: ExecutionMode | None = None,
     ) -> TurnViewPayload:
         target_rec = self._ledger.get_turn_by_c5_version(session_id, target_c5_version)
         if target_rec is None:
@@ -438,6 +557,7 @@ class DesktopUIService:
             cache_mode=cache_mode,
             explicit_operation=ConversationalOperation.UNDO_STEP,
             target_undo_version=target_c5_version,
+            execution_mode=execution_mode,
         )
 
     def submit_turn(
@@ -447,17 +567,24 @@ class DesktopUIService:
         *,
         cache_mode: CacheMode = CacheMode.WARM,
         explicit_operation: ConversationalOperation | None = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> TurnViewPayload:
         """Execute a serialized orchestrator turn and persist it in the UI TurnLedger."""
         sid = _validate_session_id(session_id)
         query = _validate_user_query(user_query)
-        return self._run_on_worker(
+        eff_mode = (
+            _validate_execution_mode(execution_mode)
+            if execution_mode is not None
+            else self._config.effective_default_execution_mode
+        )
+        return self._run_exclusive_turn_on_worker(
             self._execute_turn_on_worker,
             session_id=sid,
             user_query=query,
             cache_mode=cache_mode,
             explicit_operation=explicit_operation,
             target_undo_version=None,
+            execution_mode=eff_mode,
         )
 
     def undo_to_version(
@@ -466,19 +593,26 @@ class DesktopUIService:
         target_c5_version: int,
         *,
         cache_mode: CacheMode = CacheMode.WARM,
+        execution_mode: ExecutionMode | None = None,
     ) -> TurnViewPayload:
         """Execute atomic 1-click UNDO_STEP rollback & branch from target_c5_version."""
         sid = _validate_session_id(session_id)
         t_ver = _validate_positive_seq(target_c5_version, "target_version")
-        return self._run_on_worker(
+        eff_mode = (
+            _validate_execution_mode(execution_mode)
+            if execution_mode is not None
+            else self._config.effective_default_execution_mode
+        )
+        return self._run_exclusive_turn_on_worker(
             self._undo_to_version_on_worker,
             session_id=sid,
             target_c5_version=t_ver,
             cache_mode=cache_mode,
+            execution_mode=eff_mode,
         )
 
     def health(self) -> HealthPayload:
-        """Return server capability and health status."""
+        """Return server capability and health status (read-only; zero network in demo mode)."""
         dq = self._dq_summary()
         manifest_id = dq.manifest_id if dq is not None else FROZEN_MANIFEST_ID
         try:
@@ -486,6 +620,18 @@ class DesktopUIService:
             plotly_ok = True
         except (FileNotFoundError, ForbiddenArtifactPathError, OSError):
             plotly_ok = False
+        if self._config.mode == "demo" or self._llm_client is None:
+            llm_health = LLMHealthStatus(
+                status="unconfigured",
+                base_url=self._llm_config.base_url,
+                configured_model_id=self._llm_config.model_id,
+                advertised_model_id=None,
+                latency_ms=None,
+                error=None,
+                checked_at=utc_now_iso(),
+            )
+        else:
+            llm_health = self._llm_client.check_health()
         return HealthPayload(
             status="ok",
             mode=self._config.mode,
@@ -493,6 +639,8 @@ class DesktopUIService:
             plotly_local_available=plotly_ok,
             starter_prompts=STARTER_PROMPTS,
             demo_presets=DEMO_PRESETS,
+            llm=llm_health,
+            default_execution_mode=self._config.effective_default_execution_mode,
         )
 
     def list_sessions(self) -> tuple[SessionSummary, ...]:
@@ -599,9 +747,18 @@ class DesktopUIService:
 
     def close(self) -> None:
         def _close_orch() -> None:
-            if self._orchestrator is not None:
-                self._orchestrator.close()
-                self._orchestrator = None
+            for attr in (
+                "_demo_orchestrator",
+                "_agentic_orchestrator",
+                "_deterministic_orchestrator",
+                "_session_store",
+            ):
+                obj = getattr(self, attr, None)
+                if obj is not None:
+                    try:
+                        obj.close()
+                    finally:
+                        setattr(self, attr, None)
 
         try:
             self._run_on_worker(_close_orch)
@@ -617,7 +774,9 @@ __all__ = [
     "DEFAULT_SESSION_DB_PATH",
     "DesktopUIService",
     "DesktopUIServiceConfig",
+    "ExecutionMode",
     "InputValidationError",
     "NotFoundError",
+    "TurnBusyError",
     "build_live_orchestrator_config",
 ]

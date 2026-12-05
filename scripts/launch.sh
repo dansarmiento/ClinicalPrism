@@ -7,6 +7,9 @@ REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 MODE="live"
 OPEN_BROWSER="1"
 PORT="8765"
+DETERMINISTIC="0"
+LLM_BASE_URL=""
+LLM_MODEL=""
 PGHOST="${PGHOST:-127.0.0.1}"
 PGPORT="${PGPORT:-5432}"
 
@@ -17,16 +20,22 @@ Usage: ./scripts/launch.sh [OPTIONS]
 Launch the ClinicalPrism Desktop UI on http://127.0.0.1:<port>/ (default: live PG18 mode).
 
 Options:
-  --demo          Launch in offline fixture mode (--mode demo) without requiring PostgreSQL 18.
-  --no-open       Start the local server without automatically opening a browser tab.
-  --port <PORT>   Loopback port to bind (default: 8765).
-  -h, --help      Show this help message and exit.
+  --demo                 Launch in offline fixture mode (--mode demo) without requiring PostgreSQL 18.
+  --deterministic        Default live mode turns to deterministic templates instead of local LLM.
+  --llm-base-url <URL>   Override local OpenAI-compatible LLM base URL (http(s)://...).
+  --llm-model <ID>       Override local LLM model ID.
+  --no-open              Start the local server without automatically opening a browser tab.
+  --port <PORT>          Loopback port to bind (default: 8765).
+  -h, --help             Show this help message and exit.
 
 Environment:
-  PGHOST          PostgreSQL host for live mode (default: 127.0.0.1; non-empty, no whitespace).
-  PGPORT          PostgreSQL TCP port for live mode (default: 5432; decimal 1..65535).
-                  Both are forwarded to Stage 2 & Stage 5 in live mode.
-                  Use --demo for offline fixtures.
+  PGHOST                       PostgreSQL host for live mode (default: 127.0.0.1; non-empty, no whitespace).
+  PGPORT                       PostgreSQL TCP port for live mode (default: 5432; decimal 1..65535).
+                               Both are forwarded to Stage 2 & Stage 5 in live mode.
+  CLINICALPRISM_LLM_BASE_URL   Local OpenAI-compatible LLM endpoint (default: http://127.0.0.1:18080/v1).
+  CLINICALPRISM_LLM_MODEL_ID   Model ID forwarded when --llm-model is not specified.
+  CLINICALPRISM_LLM_TIMEOUT_*  Fast/thinking/health timeout overrides in seconds.
+                               Use --demo for offline fixtures.
 EOF
 }
 
@@ -35,6 +44,26 @@ while [[ $# -gt 0 ]]; do
     --demo)
       MODE="demo"
       shift
+      ;;
+    --deterministic)
+      DETERMINISTIC="1"
+      shift
+      ;;
+    --llm-base-url)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "ERROR: --llm-base-url requires a non-empty http(s) URL argument." >&2
+        exit 2
+      fi
+      LLM_BASE_URL="$2"
+      shift 2
+      ;;
+    --llm-model)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "ERROR: --llm-model requires a non-empty model ID argument." >&2
+        exit 2
+      fi
+      LLM_MODEL="$2"
+      shift 2
       ;;
     --no-open)
       OPEN_BROWSER="0"
@@ -62,6 +91,11 @@ done
 
 if ! [[ "$PORT" =~ ^[1-9][0-9]*$ ]] || (( 10#$PORT < 1 || 10#$PORT > 65535 )); then
   echo "ERROR: --port must be a decimal integer between 1 and 65535 (got: $PORT)." >&2
+  exit 2
+fi
+
+if [[ -n "$LLM_BASE_URL" ]] && ! [[ "$LLM_BASE_URL" =~ ^https?://[^[:space:]]+$ ]]; then
+  echo "ERROR: --llm-base-url must be a valid http(s) URL without whitespace (got: $LLM_BASE_URL)." >&2
   exit 2
 fi
 
@@ -113,6 +147,47 @@ except (OSError, ValueError):
     exit 1
   fi
   echo "PostgreSQL 18 ready at ${PGHOST}:${PGPORT}."
+  if [[ "$DETERMINISTIC" == "0" ]]; then
+    PROBE_URL="${LLM_BASE_URL:-${CLINICALPRISM_LLM_BASE_URL:-http://127.0.0.1:18080/v1}}"
+    if ! [[ "$PROBE_URL" =~ ^https?://[^[:space:]]+$ ]]; then
+      echo "ERROR: CLINICALPRISM_LLM_BASE_URL must be a valid http(s) URL without whitespace (got: $PROBE_URL)." >&2
+      exit 2
+    fi
+    LLM_PROBE_KEY="${CLINICALPRISM_LLM_API_KEY:-}"
+    if [[ -z "$LLM_PROBE_KEY" ]] && command -v security >/dev/null 2>&1; then
+      for _acct in local_gemma4 openai_compat default; do
+        LLM_PROBE_KEY="$(security find-generic-password -s clinicalprism-llm -a "$_acct" -w 2>/dev/null || true)"
+        if [[ -n "$LLM_PROBE_KEY" ]]; then
+          break
+        fi
+      done
+    fi
+    LLM_PROBE_OK="0"
+    if command -v curl >/dev/null 2>&1; then
+      if [[ -n "$LLM_PROBE_KEY" ]]; then
+        _esc="${LLM_PROBE_KEY//$'\r'/}"
+        _esc="${_esc//$'\n'/}"
+        _esc="${_esc//\\/\\\\}"
+        _esc="${_esc//\"/\\\"}"
+        if printf 'header = "Authorization: Bearer %s"\n' "$_esc" | curl --noproxy '*' -fsS --max-time 2 --config - "${PROBE_URL%/}/models" >/dev/null 2>&1; then
+          LLM_PROBE_OK="1"
+        fi
+        unset _esc
+      else
+        if curl --noproxy '*' -fsS --max-time 2 "${PROBE_URL%/}/models" >/dev/null 2>&1; then
+          LLM_PROBE_OK="1"
+        fi
+      fi
+    fi
+    unset LLM_PROBE_KEY
+    if [[ "$LLM_PROBE_OK" == "1" ]]; then
+      echo "Local LLM endpoint ready at ${PROBE_URL%/}."
+    else
+      echo "Notice: Local LLM endpoint not reachable at ${PROBE_URL%/}/models (continuing launch; switch to Deterministic in Inspector or start the local model server)."
+    fi
+  else
+    echo "Live mode defaulting to deterministic execution (--deterministic)."
+  fi
 else
   echo "Starting ClinicalPrism in explicit offline fixture mode (--demo)."
 fi
@@ -126,6 +201,15 @@ else
 fi
 
 CMD=(uv run --offline python -m desktop_ui --mode "$MODE" --host 127.0.0.1 --port "$PORT")
+if [[ "$DETERMINISTIC" == "1" ]]; then
+  CMD+=(--deterministic)
+fi
+if [[ -n "$LLM_BASE_URL" ]]; then
+  CMD+=(--llm-base-url "$LLM_BASE_URL")
+fi
+if [[ -n "$LLM_MODEL" ]]; then
+  CMD+=(--llm-model "$LLM_MODEL")
+fi
 if [[ "$OPEN_BROWSER" == "1" ]]; then
   CMD+=(--open)
 fi

@@ -8,10 +8,18 @@ import sys
 from pathlib import Path
 
 from engine.contracts import AblationId, EvalSplit
-from engine.orchestrator import SQLGenerationMode
+from engine.orchestrator import OrchestratorLLMClient, SQLGenerationMode
+from engine.presentation import NarrativeSynthesisMode, PresentationConfig, PresentationLLMClient
+from engine.terminology import TerminologyLLMClient
 from engine.terminology.config import DEFAULT_CACHE_PATH
 from eval_lab.isolation import ManifestStateIsolationController
-from eval_lab.llm_adapter import LLMProviderConfig, StdlibHTTPLLMClient
+from eval_lab.llm_adapter import (
+    LLMProviderConfig,
+    PlotlyCodegenLLMClient,
+    StdlibHTTPLLMClient,
+    build_local_gemma4_llm_client,
+    build_local_gemma4_plotly_client,
+)
 from eval_lab.regression_gate import run_regression_gate
 from eval_lab.runner import (
     DEFAULT_DEV_BENCHMARK_PATH,
@@ -25,16 +33,35 @@ from eval_lab.runner import (
 )
 
 
-def _build_llm_client(args: argparse.Namespace) -> StdlibHTTPLLMClient | None:
+def _build_llm_clients(
+    args: argparse.Namespace,
+) -> tuple[
+    OrchestratorLLMClient | None,
+    PresentationLLMClient | None,
+    TerminologyLLMClient | None,
+    PlotlyCodegenLLMClient | None,
+]:
     provider = getattr(args, "llm_provider", "none")
     if provider == "none":
-        return None
+        return None, None, None, None
+    raw_model = getattr(args, "llm_model", "unconfigured")
+    raw_base_url = getattr(args, "llm_base_url", None)
+    if provider == "local_gemma4":
+        model_override = None if (not raw_model or raw_model == "unconfigured") else raw_model
+        client = build_local_gemma4_llm_client(
+            base_url=raw_base_url,
+            model_id=model_override,
+            resolve_keychain=True,
+        )
+        return client, client, client, build_local_gemma4_plotly_client(client)
+
     cfg = LLMProviderConfig(
         provider=provider,
-        model_id=getattr(args, "llm_model", "unconfigured"),
-        base_url=getattr(args, "llm_base_url", None),
+        model_id=raw_model,
+        base_url=raw_base_url,
     )
-    return StdlibHTTPLLMClient(cfg)
+    std_client = StdlibHTTPLLMClient(cfg)
+    return std_client, std_client, None, std_client
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -61,7 +88,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_dev.add_argument("--repeats", type=int, default=3)
     p_dev.add_argument("--run-id", default=None)
     p_dev.add_argument(
-        "--llm-provider", choices=["none", "openai_compat", "gemini"], default="none"
+        "--llm-provider",
+        choices=["none", "openai_compat", "gemini", "local_gemma4"],
+        default="none",
     )
     p_dev.add_argument("--llm-model", default="unconfigured")
     p_dev.add_argument("--llm-base-url", default=None)
@@ -71,7 +100,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_abl.add_argument("--order", default="A1,A2,A3,A5,A4")
     p_abl.add_argument("--run-id", default=None)
     p_abl.add_argument(
-        "--llm-provider", choices=["none", "openai_compat", "gemini"], default="none"
+        "--llm-provider",
+        choices=["none", "openai_compat", "gemini", "local_gemma4"],
+        default="none",
     )
     p_abl.add_argument("--llm-model", default="unconfigured")
     p_abl.add_argument("--llm-base-url", default=None)
@@ -88,7 +119,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ho.add_argument("--dev-ex-rate", type=float, default=None)
     p_ho.add_argument("--adr-retest-ref", default=None)
     p_ho.add_argument("--run-id", default=None)
-    p_ho.add_argument("--llm-provider", choices=["none", "openai_compat", "gemini"], default="none")
+    p_ho.add_argument(
+        "--llm-provider",
+        choices=["none", "openai_compat", "gemini", "local_gemma4"],
+        default="none",
+    )
     p_ho.add_argument("--llm-model", default="unconfigured")
     p_ho.add_argument("--llm-base-url", default=None)
 
@@ -213,29 +248,46 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     iso = ManifestStateIsolationController()
-    llm_client = _build_llm_client(args)
+    orch_llm, pres_llm, term_llm, plotly_llm = _build_llm_clients(args)
     sql_mode = (
         SQLGenerationMode.LLM_PRIMARY
-        if llm_client is not None
+        if orch_llm is not None
         else SQLGenerationMode.DETERMINISTIC_FIRST
+    )
+    pres_cfg = (
+        PresentationConfig(narrative_mode=NarrativeSynthesisMode.LLM_WITH_AUDIT_FALLBACK)
+        if pres_llm is not None
+        else None
     )
     runner = EvaluationRunner(
         isolation=iso,
-        llm_client=llm_client,
-        presentation_llm_client=llm_client,
-        plotly_llm_client=llm_client,
+        llm_client=orch_llm,
+        presentation_llm_client=pres_llm,
+        terminology_llm_client=term_llm,
+        plotly_llm_client=plotly_llm,
+        presentation_config=pres_cfg,
         sql_generation_mode=sql_mode,
     )
 
     if args.command == "run-dev":
         suite = load_benchmark_suite(DEFAULT_DEV_BENCHMARK_PATH)
         ws = iso.create_run_workspace(run_id=args.run_id)
-        summary, _, _ = runner.run_champion_3x(suite, workspace=ws, repeats=args.repeats)
+        summary, pass_runs = runner.run_champion_passes(suite, workspace=ws, repeats=args.repeats)
         print(
             json.dumps(
                 {
                     "run_dir": str(ws.run_dir),
                     "champion_variance": summary.model_dump(mode="json"),
+                    "llm_telemetry_by_pass": [
+                        {
+                            "repeat_index": r.repeat_index,
+                            "cache_mode": r.cache_mode.value,
+                            "llm_telemetry": (
+                                r.llm_telemetry.model_dump(mode="json") if r.llm_telemetry else None
+                            ),
+                        }
+                        for r in pass_runs
+                    ],
                 },
                 indent=2,
             )

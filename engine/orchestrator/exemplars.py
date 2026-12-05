@@ -213,6 +213,101 @@ JOIN cs_cond AS cs ON cs.concept_id = co.condition_concept_id
 """.strip(),
         notes="Raw OMOP CDM query permitted strictly under clinicalprism_ablation1_ro.",
     ),
+    ClinicalSQLExemplar(
+        exemplar_id="dev_cohort_line_list",
+        title="Patient-Level Chart-Review Line List (1 Row Per Patient)",
+        schema_arm=SchemaTargetArm.ARM_B_ANALYTICS_MART,
+        plan_modes=(PlanMode.COHORT_LINE_LIST,),
+        domains=(OMOPDomain.CONDITION, OMOPDomain.PERSON),
+        sql_text="""
+WITH cs_cond AS (
+    SELECT DISTINCT ca.descendant_concept_id AS concept_id
+    FROM vocab.concept_ancestor AS ca
+    WHERE ca.ancestor_concept_id = 201826
+),
+qualifying_event AS (
+    SELECT DISTINCT ON (mc.person_id)
+        mc.person_id,
+        mc.condition_concept_id AS qualifying_concept_id,
+        mc.condition_name AS qualifying_concept_name,
+        mc.condition_start_date AS qualifying_date
+    FROM analytics_mart.mart_conditions AS mc
+    JOIN cs_cond AS cs ON cs.concept_id = mc.condition_concept_id
+    ORDER BY mc.person_id, mc.condition_start_date ASC, mc.condition_occurrence_id ASC
+)
+SELECT
+    mps.person_id,
+    mps.age_years,
+    mps.age_band,
+    mps.gender_name,
+    mps.race_name,
+    mps.is_deceased,
+    qe.qualifying_concept_id,
+    qe.qualifying_concept_name,
+    qe.qualifying_date
+FROM qualifying_event AS qe
+JOIN analytics_mart.mart_patient_summary AS mps ON mps.person_id = qe.person_id
+ORDER BY mps.person_id ASC
+LIMIT 5000
+""".strip(),
+        notes=(
+            "Deduplicates qualifying events to 1 row per patient ordered by mps.person_id ASC "
+            "with dual-key qualifying concept columns."
+        ),
+    ),
+    ClinicalSQLExemplar(
+        exemplar_id="dev_clinic_care_site_breakdown",
+        title="Primary Clinic (Care Site) Breakdown with Encounter Fallback",
+        schema_arm=SchemaTargetArm.ARM_B_ANALYTICS_MART,
+        plan_modes=(PlanMode.DEMOGRAPHIC_BREAKDOWN,),
+        domains=(OMOPDomain.CONDITION, OMOPDomain.VISIT),
+        sql_text="""
+WITH cs_cond AS (
+    SELECT DISTINCT ca.descendant_concept_id AS concept_id
+    FROM vocab.concept_ancestor AS ca
+    WHERE ca.ancestor_concept_id = 316866
+),
+qualifying_event_visit AS (
+    SELECT DISTINCT ON (mc.person_id)
+        mc.person_id,
+        mc.visit_occurrence_id
+    FROM analytics_mart.mart_conditions AS mc
+    JOIN cs_cond AS cs ON cs.concept_id = mc.condition_concept_id
+    ORDER BY mc.person_id, (mc.visit_occurrence_id IS NULL) ASC,
+             mc.condition_start_date ASC, mc.condition_occurrence_id ASC
+),
+latest_encounter_fallback AS (
+    SELECT DISTINCT ON (qev.person_id)
+        qev.person_id,
+        me.care_site_name
+    FROM qualifying_event_visit AS qev
+    JOIN analytics_mart.mart_encounters AS me ON me.person_id = qev.person_id
+    WHERE qev.visit_occurrence_id IS NULL
+      AND me.care_site_name IS NOT NULL
+    ORDER BY qev.person_id, me.visit_start_date DESC, me.visit_occurrence_id DESC
+),
+patient_primary_clinic AS (
+    SELECT
+        qev.person_id,
+        COALESCE(me_q.care_site_name, lef.care_site_name, 'Unknown Care Site') AS care_site_name
+    FROM qualifying_event_visit AS qev
+    LEFT JOIN analytics_mart.mart_encounters AS me_q
+      ON me_q.visit_occurrence_id = qev.visit_occurrence_id
+    LEFT JOIN latest_encounter_fallback AS lef ON lef.person_id = qev.person_id
+)
+SELECT
+    ppc.care_site_name,
+    COUNT(DISTINCT ppc.person_id) AS patient_count
+FROM patient_primary_clinic AS ppc
+GROUP BY ppc.care_site_name
+ORDER BY patient_count DESC, ppc.care_site_name ASC
+LIMIT 5000
+""".strip(),
+        notes=(
+            "Assigns 1 primary clinic (care_site_name) per patient via qualifying encounter "
+            "or latest non-null encounter fallback so clinic totals are disjoint."
+        ),
+    ),
 )
 
 

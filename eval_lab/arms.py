@@ -62,6 +62,7 @@ from engine.orchestrator.safety_gate import ExecutionBackend
 from engine.presentation import (
     FidelityContext,
     HygieneAuditReport,
+    NarrativeSynthesisMode,
     PresentationConfig,
     PresentationLLMClient,
     PresentationRequest,
@@ -77,6 +78,7 @@ from engine.terminology import (
     ResolutionMode,
     ResolutionResult,
     TerminologyConfig,
+    TerminologyLLMClient,
     extract_clinical_entities,
     load_environment_manifest,
 )
@@ -760,7 +762,11 @@ class NaiveILIKEArmRunner:
         self._router = IntentTierRouter(llm_client=llm_client)
         self._dq_summary = load_dq_audit_summary(dq_audit_path or DEFAULT_DQ_AUDIT_PATH)
         self._pres_llm = presentation_llm_client
-        self._pres_cfg = presentation_config or PresentationConfig()
+        self._pres_cfg = presentation_config or (
+            PresentationConfig(narrative_mode=NarrativeSynthesisMode.LLM_WITH_AUDIT_FALLBACK)
+            if presentation_llm_client is not None
+            else PresentationConfig()
+        )
 
     def close(self) -> None:
         if self._owns_backend and hasattr(self._backend, "close"):
@@ -1488,6 +1494,9 @@ def build_orchestrator_for_arm(
     concept_resolver: Any | None = None,
     llm_client: OrchestratorLLMClient | None = None,
     presentation_llm_client: PresentationLLMClient | None = None,
+    terminology_llm_client: TerminologyLLMClient | None = None,
+    presentation_config: PresentationConfig | None = None,
+    fallback_on_llm_error: bool | None = None,
     sql_generation_mode: SQLGenerationMode = SQLGenerationMode.DETERMINISTIC_FIRST,
     local_files_only: bool = True,
 ) -> ClinicalPrismOrchestrator:
@@ -1505,10 +1514,17 @@ def build_orchestrator_for_arm(
     else:
         manifest = load_environment_manifest()
         term_cfg = TerminologyConfig(cache_path=phrase_cache_path)
+        eff_fallback = (
+            fallback_on_llm_error
+            if fallback_on_llm_error is not None
+            else (terminology_llm_client is not None)
+        )
         raw_resolver = ConceptResolver(
             manifest=manifest,
             config=term_cfg,
+            llm_client=terminology_llm_client,
             local_files_only=local_files_only,
+            fallback_on_llm_error=eff_fallback,
         )
     pin_mode = (
         arm_spec.resolution_mode if arm_spec.resolution_mode != ResolutionMode.CHAMPION else None
@@ -1517,6 +1533,11 @@ def build_orchestrator_for_arm(
         raw_resolver,
         resolution_mode=pin_mode,
     )
+    eff_pres_cfg = presentation_config
+    if eff_pres_cfg is None and presentation_llm_client is not None:
+        eff_pres_cfg = PresentationConfig(
+            narrative_mode=NarrativeSynthesisMode.LLM_WITH_AUDIT_FALLBACK
+        )
     return ClinicalPrismOrchestrator(
         config=cfg,
         concept_resolver=resolver,
@@ -1525,6 +1546,8 @@ def build_orchestrator_for_arm(
         llm_client=llm_client,
         local_files_only=local_files_only,
         presentation_llm_client=presentation_llm_client,
+        presentation_config=eff_pres_cfg,
+        terminology_llm_client=terminology_llm_client,
     )
 
 

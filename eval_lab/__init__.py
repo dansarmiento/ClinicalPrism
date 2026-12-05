@@ -36,9 +36,12 @@ from eval_lab.isolation import (
 from eval_lab.llm_adapter import (
     LLMPlotlyCodeResponse,
     LLMProviderConfig,
+    LocalGemma4PlotlyCodegenClient,
     PlotlyCodegenLLMClient,
     ScriptedAblationLLMClient,
     StdlibHTTPLLMClient,
+    build_local_gemma4_llm_client,
+    build_local_gemma4_plotly_client,
     resolve_llm_api_key,
 )
 from eval_lab.regression_gate import (
@@ -83,6 +86,7 @@ from eval_lab.schemas import (
     LeakageAuditReport,
     McNemarResult,
     ParetoArmMetrics,
+    RunLLMTelemetrySummary,
 )
 
 __all__ = [
@@ -115,6 +119,7 @@ __all__ = [
     "LLMPlotlyCodeResponse",
     "LLMProviderConfig",
     "LeakageAuditReport",
+    "LocalGemma4PlotlyCodegenClient",
     "ManifestStateIsolationController",
     "McNemarResult",
     "NaiveILIKEArmRunner",
@@ -124,11 +129,14 @@ __all__ = [
     "RegressionCheckResult",
     "RegressionGateReport",
     "RunIsolationWorkspace",
+    "RunLLMTelemetrySummary",
     "SandboxExecutionResult",
     "ScriptedAblationLLMClient",
     "SingleArmRunResult",
     "StdlibHTTPLLMClient",
     "adjudicate_ablation_pair",
+    "build_local_gemma4_llm_client",
+    "build_local_gemma4_plotly_client",
     "build_orchestrator_for_arm",
     "build_pareto_roi_table",
     "check_exemplar_leakage",

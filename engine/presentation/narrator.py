@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from engine.contracts import (
     NarrativeBlock,
     ResponseStatus,
+    SQLFailureBucket,
     StatGuardrail,
     StatisticalComputeResult,
     StatTestFamily,
@@ -151,7 +152,17 @@ def _build_short_circuit_narrative(
         # EXECUTION_FAILED
         bucket_note = ""
         if request.sql_receipts and request.sql_receipts[-1].failure_bucket is not None:
-            bucket_note = f" Failure category: {request.sql_receipts[-1].failure_bucket.value}."
+            bucket = request.sql_receipts[-1].failure_bucket
+            reason_text = request.short_circuit_reason or ""
+            if (
+                bucket == SQLFailureBucket.COST_OR_TIMEOUT_REJECTION
+                and "explain" in reason_text.casefold()
+                and "timeout" not in reason_text.casefold()
+            ):
+                bucket_label = "EXPLAIN_COST_POLICY_REJECTION"
+            else:
+                bucket_label = bucket.value
+            bucket_note = f" Failure category: {bucket_label}."
         beat1 = (
             "**Direct Answer:** Query execution failed safety or runtime verification, so no "
             "analytical values are reported."
@@ -526,7 +537,9 @@ def synthesize_grounded_narrative(
                 )
             else:
                 used_fallback = True
-        except Exception:
+        except Exception as exc:
+            if getattr(exc, "is_transport_error", False):
+                raise
             used_fallback = True
 
     if used_fallback:

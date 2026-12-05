@@ -235,6 +235,44 @@ class OrchestratorTurnRequest(StrictContractModel):
     target_undo_version: StrictInt | None = Field(default=None, ge=1)
 
 
+class LLMHealthStatus(StrictContractModel):
+    """Read-only health probe result for an external OpenAI-compatible local LLM endpoint."""
+
+    status: Literal["ready", "offline", "unconfigured"]
+    base_url: str = Field(min_length=1)
+    configured_model_id: str = Field(min_length=1)
+    advertised_model_id: str | None = None
+    latency_ms: StrictFiniteFloat | None = Field(default=None, ge=0.0)
+    error: str | None = None
+    checked_at: str = Field(min_length=1)
+
+
+class StageLLMCallRecord(StrictContractModel):
+    """Per-call LLM execution telemetry recorded outside frozen C10 contracts."""
+
+    stage_name: str = Field(min_length=1)
+    method: str = Field(min_length=1)
+    model_id: str = Field(min_length=1)
+    thinking_enabled: StrictBool
+    emitted_reasoning: StrictBool = False
+    latency_ms: StrictFiniteFloat = Field(ge=0.0)
+    prompt_tokens: StrictInt = Field(ge=0)
+    completion_tokens: StrictInt = Field(ge=0)
+    guardrail_fallback: StrictBool = False
+
+
+class TurnLLMTelemetry(StrictContractModel):
+    """Turn-level LLM execution, thinking-escalation, and guardrail-fallback summary."""
+
+    execution_mode: Literal["agentic", "deterministic"]
+    model_id: str | None = None
+    fast_call_count: StrictInt = Field(default=0, ge=0)
+    thinking_call_count: StrictInt = Field(default=0, ge=0)
+    thinking_escalated: StrictBool = False
+    guardrail_fallback_count: StrictInt = Field(default=0, ge=0)
+    calls: tuple[StageLLMCallRecord, ...] = ()
+
+
 class OrchestratorTurnResult(StrictContractModel):
     """Stage 6 post-execution handoff contract ready for M5A/M5B."""
 
@@ -259,6 +297,7 @@ class OrchestratorTurnResult(StrictContractModel):
     attempt_diagnostics: tuple[AttemptDiagnostic, ...] = ()
     response_envelope: TriModalResponseEnvelope | None = None
     requested_export_format: Literal["xlsx", "csv"] | None = None
+    llm_telemetry: TurnLLMTelemetry | None = None
 
 
 __all__ = [
@@ -269,11 +308,14 @@ __all__ = [
     "ConversationalOperation",
     "ExplainCheckResult",
     "IntentRoutingDecision",
+    "LLMHealthStatus",
     "OrchestratorTurnRequest",
     "OrchestratorTurnResult",
     "PlanMode",
     "SafetyGateOutcome",
     "SanityCheckResult",
     "ScalarValue",
+    "StageLLMCallRecord",
     "TabularResultSet",
+    "TurnLLMTelemetry",
 ]

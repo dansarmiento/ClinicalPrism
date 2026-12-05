@@ -31,7 +31,9 @@ from engine.orchestrator import (
     AttemptDiagnostic,
     ConversationalOperation,
     IntentRoutingDecision,
+    LLMHealthStatus,
     PlanMode,
+    TurnLLMTelemetry,
 )
 
 
@@ -102,6 +104,7 @@ class Tier3Payload(StrictContractModel):
     has_full_csv: StrictBool = False
     full_row_count: StrictInt = Field(default=0, ge=0)
     preview_row_count: StrictInt = Field(default=0, ge=0)
+    llm_telemetry: TurnLLMTelemetry | None = None
 
 
 class StarterPrompt(StrictContractModel):
@@ -142,6 +145,7 @@ class TurnViewPayload(StrictContractModel):
     tier2: Tier2Payload
     tier3: Tier3Payload
     requested_export_format: Literal["xlsx", "csv"] | None = None
+    short_circuit_reason: str | None = None
 
 
 class SessionSummary(StrictContractModel):
@@ -172,6 +176,8 @@ class HealthPayload(StrictContractModel):
     plotly_local_available: StrictBool
     starter_prompts: tuple[StarterPrompt, ...] = ()
     demo_presets: tuple[DemoPreset, ...] = ()
+    llm: LLMHealthStatus | None = None
+    default_execution_mode: Literal["agentic", "deterministic"] = "deterministic"
 
 
 class M6RunDescriptor(StrictContractModel):

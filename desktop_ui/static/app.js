@@ -50,6 +50,9 @@
     selectedM6RunId: null,
     selectedM6RunPayload: null,
     selectedC10File: "",
+    appMode: "demo",
+    executionMode: "deterministic",
+    llmHealth: null,
   };
 
   function el(tag, attrs, ...children) {
@@ -303,6 +306,99 @@
     } else {
       badge.textContent = "Lazy";
       badge.className = "status-pill status-pill--neutral";
+    }
+  }
+
+  function updateLLMHealthUI(health) {
+    if (!health) return;
+    state.appMode = health.mode || "demo";
+    state.llmHealth = health.llm || null;
+    const statusBadge = document.getElementById("llm-status-badge");
+    const modelBadge = document.getElementById("llm-model-badge");
+    const execSelect = document.getElementById("execution-mode-select");
+    const llm = health.llm || null;
+
+    if (statusBadge) {
+      if (state.appMode === "demo" || (llm && llm.status === "unconfigured")) {
+        statusBadge.textContent = "Demo";
+        statusBadge.className = "status-pill status-pill--neutral";
+      } else if (llm && llm.status === "ready") {
+        statusBadge.textContent = "Ready";
+        statusBadge.className = "status-pill status-pill--ok";
+      } else {
+        statusBadge.textContent = "Offline";
+        statusBadge.className = "status-pill status-pill--danger";
+        if (llm && llm.error) {
+          statusBadge.title = llm.error;
+        }
+      }
+    }
+
+    if (modelBadge) {
+      if (state.appMode === "demo") {
+        modelBadge.textContent = "Offline fixtures";
+        modelBadge.title = "Offline demo mode (zero outbound LLM calls)";
+      } else if (llm) {
+        const modelText = llm.advertised_model_id || llm.configured_model_id || "—";
+        modelBadge.textContent = modelText;
+        modelBadge.title = modelText + (llm.base_url ? " @ " + llm.base_url : "");
+      } else {
+        modelBadge.textContent = "—";
+      }
+    }
+
+    if (execSelect) {
+      const agenticOpt = execSelect.querySelector('option[value="agentic"]');
+      if (state.appMode === "demo") {
+        if (agenticOpt) agenticOpt.disabled = true;
+        execSelect.value = "deterministic";
+        state.executionMode = "deterministic";
+      } else {
+        if (agenticOpt) agenticOpt.disabled = false;
+        const preferred =
+          health.default_execution_mode === "deterministic" ? "deterministic" : "agentic";
+        if (!execSelect.dataset.userTouched) {
+          execSelect.value = preferred;
+        }
+        state.executionMode =
+          execSelect.value === "deterministic" ? "deterministic" : "agentic";
+      }
+    }
+  }
+
+  function updateLastTurnLLMSummary(payload) {
+    const summaryEl = document.getElementById("llm-turn-summary");
+    if (!summaryEl) return;
+    if (!payload) {
+      summaryEl.textContent = "—";
+      summaryEl.title = "";
+      return;
+    }
+    const tel = payload.tier3 && payload.tier3.llm_telemetry;
+    if (tel && tel.execution_mode === "agentic") {
+      const pTok = Number(payload.c9 && payload.c9.telemetry ? payload.c9.telemetry.prompt_tokens : 0) || 0;
+      const cTok = Number(payload.c9 && payload.c9.telemetry ? payload.c9.telemetry.completion_tokens : 0) || 0;
+      const modeLabel = tel.thinking_escalated
+        ? "Thinking ×" + tel.thinking_call_count
+        : "Fast";
+      let text = modeLabel + " · " + (pTok + cTok).toLocaleString() + " tok";
+      if (tel.guardrail_fallback_count > 0) {
+        text += " · Guardrail ×" + tel.guardrail_fallback_count;
+      }
+      summaryEl.textContent = text;
+      summaryEl.title = text + (tel.model_id ? " (" + tel.model_id + ")" : "");
+      return;
+    }
+    summaryEl.textContent = "Deterministic (0 tok)";
+    summaryEl.title = "Deterministic execution";
+  }
+
+  async function refreshLLMHealth() {
+    try {
+      const health = await apiFetch("/api/health");
+      updateLLMHealthUI(health);
+    } catch (_err) {
+      /* Preserve prior badge on transient probe error */
     }
   }
 
@@ -1254,6 +1350,69 @@
           )
         );
       }
+
+      const llmTel = payload.tier3 && payload.tier3.llm_telemetry;
+      host.appendChild(el("h3", { style: "margin-top:14px" }, "Local LLM Execution Telemetry"));
+      if (!llmTel) {
+        host.appendChild(
+          el("p", { className: "muted-text" }, "No local LLM telemetry recorded for this turn.")
+        );
+      } else {
+        host.appendChild(
+          el(
+            "div",
+            { className: "card-title-group", style: "margin-bottom:10px" },
+            el(
+              "span",
+              {
+                className:
+                  llmTel.execution_mode === "agentic" ? "badge badge-accent" : "badge badge-subtle",
+              },
+              "Mode: " + llmTel.execution_mode
+            ),
+            llmTel.model_id ? el("code", { className: "badge" }, llmTel.model_id) : null,
+            el("span", { className: "badge" }, "Fast calls: " + llmTel.fast_call_count),
+            el("span", { className: "badge" }, "Thinking calls: " + llmTel.thinking_call_count),
+            llmTel.thinking_escalated
+              ? el("span", { className: "badge badge-warn" }, "Thinking Escalated")
+              : null,
+            llmTel.guardrail_fallback_count > 0
+              ? el(
+                  "span",
+                  { className: "badge badge-warn" },
+                  "Guardrail Fallbacks: " + llmTel.guardrail_fallback_count
+                )
+              : null
+          )
+        );
+        const calls = Array.isArray(llmTel.calls) ? llmTel.calls : [];
+        if (calls.length) {
+          host.appendChild(
+            buildSimpleTable(
+              [
+                "Stage",
+                "Method",
+                "Model",
+                "Thinking",
+                "Reasoning",
+                "Guardrail Fallback",
+                "Latency (ms)",
+                "Prompt / Completion",
+              ],
+              calls.map((c) => [
+                c.stage_name,
+                c.method,
+                c.model_id,
+                c.thinking_enabled ? "true" : "false",
+                c.emitted_reasoning ? "yes" : "no",
+                c.guardrail_fallback ? "YES" : "no",
+                c.latency_ms,
+                c.prompt_tokens + " / " + c.completion_tokens,
+              ])
+            )
+          );
+        }
+      }
       return;
     }
 
@@ -1595,6 +1754,7 @@
     const histBanner = document.getElementById("historical-banner");
     if (histBanner) histBanner.classList.add("hidden");
     showError("");
+    updateLastTurnLLMSummary(null);
 
     document.getElementById("turn-results-region").classList.add("hidden");
     document.getElementById("welcome-card").classList.remove("hidden");
@@ -1633,12 +1793,19 @@
       histBanner.classList.add("hidden");
     }
 
+    if (payload.c9 && payload.c9.status === "EXECUTION_FAILED" && payload.short_circuit_reason) {
+      showError(payload.short_circuit_reason);
+    } else {
+      showError("");
+    }
+
     renderScopeBar(payload);
     renderNonSuppressibleCaveats(payload);
     renderNarrativeAndChips(payload);
     await renderVisualStage(payload);
     renderBlock2Table(payload);
     renderTier2Drawer(payload);
+    updateLastTurnLLMSummary(payload);
     renderTier3Tab();
     await refreshSessionsList();
   }
@@ -1675,6 +1842,12 @@
     const queryInput = document.getElementById("query-input");
     const cacheSelect = document.getElementById("cache-mode-select");
     const cacheMode = cacheSelect ? cacheSelect.value : "WARM";
+    const execSelect = document.getElementById("execution-mode-select");
+    const execMode = execSelect
+      ? execSelect.value === "deterministic"
+        ? "deterministic"
+        : "agentic"
+      : state.executionMode;
     queryInput.value = userQuery;
     submitBtn.disabled = true;
     try {
@@ -1683,11 +1856,18 @@
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ user_query: userQuery, cache_mode: cacheMode }),
+          body: JSON.stringify({
+            user_query: userQuery,
+            cache_mode: cacheMode,
+            execution_mode: execMode,
+          }),
         }
       );
       await renderTurnPayload(payload);
       triggerAutoDownload(payload);
+      if (payload.c9 && payload.c9.status === "EXECUTION_FAILED" && state.appMode === "live") {
+        await refreshLLMHealth();
+      }
     } catch (err) {
       showError(err.message);
     } finally {
@@ -1714,6 +1894,12 @@
     showError("");
     const cacheSelect = document.getElementById("cache-mode-select");
     const cacheMode = cacheSelect ? cacheSelect.value : "WARM";
+    const execSelect = document.getElementById("execution-mode-select");
+    const execMode = execSelect
+      ? execSelect.value === "deterministic"
+        ? "deterministic"
+        : "agentic"
+      : state.executionMode;
     try {
       const payload = await apiFetch(
         "/api/sessions/" + encodeURIComponent(state.sessionId) + "/undo",
@@ -1724,6 +1910,7 @@
             target_c5_version: targetC5Version,
             target_version: targetC5Version,
             cache_mode: cacheMode,
+            execution_mode: execMode,
           }),
         }
       );
@@ -1948,6 +2135,15 @@
       if (state.currentTurn) renderVisualStage(state.currentTurn);
     });
 
+    const execSelect = document.getElementById("execution-mode-select");
+    if (execSelect) {
+      execSelect.addEventListener("change", () => {
+        execSelect.dataset.userTouched = "1";
+        state.executionMode =
+          execSelect.value === "deterministic" ? "deterministic" : "agentic";
+      });
+    }
+
     try {
       try {
         state.plotlyThemes = await apiFetch("/static/plotly_theme.json");
@@ -1963,6 +2159,7 @@
           ? "status-pill status-pill--ok"
           : "status-pill status-pill--info";
       document.getElementById("manifest-badge").textContent = health.manifest_id;
+      updateLLMHealthUI(health);
 
       state.demoPresets = health.demo_presets || [];
       state.starterPrompts = health.starter_prompts || [];

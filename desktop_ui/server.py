@@ -21,8 +21,10 @@ from desktop_ui.service import (
     DEFAULT_PLOTLY_LOCAL_PATH,
     DesktopUIService,
     DesktopUIServiceConfig,
+    ExecutionMode,
     InputValidationError,
     NotFoundError,
+    TurnBusyError,
 )
 from engine.contracts import CacheMode
 from engine.orchestrator import ConversationalOperation
@@ -112,6 +114,14 @@ def _parse_positive_int(raw: str, name: str) -> int:
     return val
 
 
+def _parse_execution_mode(raw: Any) -> ExecutionMode | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or raw not in ("agentic", "deterministic"):
+        raise InputValidationError("execution_mode must be 'agentic' or 'deterministic'.")
+    return raw  # type: ignore[return-value]
+
+
 class ClinicalPrismRequestHandler(BaseHTTPRequestHandler):
     """Request handler with strict CSP, path containment, and JSON error sanitization."""
 
@@ -197,6 +207,8 @@ class ClinicalPrismRequestHandler(BaseHTTPRequestHandler):
             self._send_error_json(HTTPStatus.NOT_FOUND, "not_found", str(exc))
         except FileNotFoundError as exc:
             self._send_error_json(HTTPStatus.NOT_FOUND, "not_found", str(exc))
+        except TurnBusyError as exc:
+            self._send_error_json(HTTPStatus.CONFLICT, "turn_busy", str(exc))
         except ValueError as exc:
             self._send_error_json(HTTPStatus.BAD_REQUEST, "validation_error", str(exc))
         except Exception:
@@ -374,11 +386,13 @@ class ClinicalPrismRequestHandler(BaseHTTPRequestHandler):
                     explicit_op = ConversationalOperation(str(raw_op))
                 except ValueError as exc:
                     raise InputValidationError(f"Invalid explicit_operation: {raw_op!r}") from exc
+            exec_mode = _parse_execution_mode(body.get("execution_mode"))
             result = self.server.service.submit_turn(
                 sid,
                 raw_query,
                 cache_mode=cache_mode,
                 explicit_operation=explicit_op,
+                execution_mode=exec_mode,
             )
             self._send_json(HTTPStatus.OK, result.model_dump(mode="json"))
             return
@@ -401,10 +415,12 @@ class ClinicalPrismRequestHandler(BaseHTTPRequestHandler):
                 cache_mode = CacheMode(str(raw_cache))
             except ValueError as exc:
                 raise InputValidationError(f"Invalid cache_mode: {raw_cache!r}") from exc
+            exec_mode = _parse_execution_mode(body.get("execution_mode"))
             result = self.server.service.undo_to_version(
                 sid,
                 raw_target,
                 cache_mode=cache_mode,
+                execution_mode=exec_mode,
             )
             self._send_json(HTTPStatus.OK, result.model_dump(mode="json"))
             return

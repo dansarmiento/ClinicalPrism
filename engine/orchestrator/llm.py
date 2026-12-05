@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Protocol, runtime_checkable
+from datetime import date
+from typing import Literal, Protocol, runtime_checkable
 
-from engine.contracts import ConceptSetContract, SessionCohortState
+from engine.contracts import ConceptSetContract, SessionCohortState, TemporalGranularity
 from engine.orchestrator.types import (
     AnalyticalQueryPlan,
     AnalyticalTier,
@@ -24,6 +25,22 @@ class LLMIntentResponse:
     routing_rationale: str
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    inclusion_phrases: tuple[str, ...] = ()
+    exclusion_phrases: tuple[str, ...] = ()
+    arm_phrases: tuple[str, ...] = ()
+    complement_arm_indices: tuple[int, ...] = ()
+    outcome_phrase: str | None = None
+    min_age: int | None = None
+    max_age: int | None = None
+    allowed_gender_concept_ids: tuple[int, ...] = ()
+    start_date: date | None = None
+    end_date: date | None = None
+    breakdown_dimensions: tuple[str, ...] = ()
+    requested_granularity: TemporalGranularity | None = None
+    requested_export_format: Literal["xlsx", "csv"] | None = None
+    topic_pivot: bool | None = None
+    has_structured_extraction: bool = False
+    out_of_scope: bool = False
 
 
 @dataclass(frozen=True, slots=True)

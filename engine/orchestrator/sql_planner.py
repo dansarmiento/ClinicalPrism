@@ -406,7 +406,14 @@ def build_query_plan(
         f"statistical_arm={config.ablation.statistical_arm.value}",
         f"procedure_min_levels_limit={config.procedure_min_levels_limit}",
         f"enforced_row_limit={enforced_limit}",
+        f"operation={routing.operation.value}",
     ]
+    if routing.breakdown_dimensions:
+        notes.append(f"breakdown_dimensions={','.join(routing.breakdown_dimensions)}")
+    if routing.requested_granularity is not None:
+        notes.append(f"requested_granularity={routing.requested_granularity.value}")
+    if outcome_concept_set is not None:
+        notes.append(f"outcome_concept_set_id={outcome_concept_set.concept_set_id}")
     if plan_mode == PlanMode.CATEGORICAL_CONTINGENCY_EXTRACT:
         if _READMISSION_RE.search(user_query):
             notes.append("categorical_outcome=readmission")

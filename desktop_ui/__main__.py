@@ -15,7 +15,9 @@ from desktop_ui.service import (
     DEFAULT_PLOTLY_LOCAL_PATH,
     DEFAULT_SESSION_DB_PATH,
     DesktopUIServiceConfig,
+    ExecutionMode,
 )
+from engine.orchestrator import LocalLLMConfig
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -62,17 +64,72 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Open the UI automatically in the default local browser.",
     )
+    parser.add_argument(
+        "--llm-base-url",
+        type=str,
+        default=None,
+        help="Override local OpenAI-compatible LLM base URL (default env or 127.0.0.1:18080/v1).",
+    )
+    parser.add_argument(
+        "--llm-model",
+        type=str,
+        default=None,
+        help="Override local LLM model ID sent on agentic turns.",
+    )
+    parser.add_argument(
+        "--llm-timeout-fast",
+        type=float,
+        default=None,
+        help="Override timeout (seconds) for fast enable_thinking=false calls.",
+    )
+    parser.add_argument(
+        "--llm-timeout-thinking",
+        type=float,
+        default=None,
+        help="Override timeout (seconds) for thinking-mode Stage 5 SQL repair calls.",
+    )
+    parser.add_argument(
+        "--deterministic",
+        action="store_true",
+        help="Default live mode execution to deterministic templates instead of local agentic LLM.",
+    )
     return parser
+
+
+def _build_llm_config_from_args(args: argparse.Namespace) -> LocalLLMConfig:
+    base_cfg = LocalLLMConfig.from_env(resolve_keychain=(args.mode == "live"))
+    return LocalLLMConfig(
+        base_url=args.llm_base_url if args.llm_base_url is not None else base_cfg.base_url,
+        model_id=args.llm_model if args.llm_model is not None else base_cfg.model_id,
+        api_key=base_cfg.api_key,
+        timeout_fast_s=(
+            args.llm_timeout_fast if args.llm_timeout_fast is not None else base_cfg.timeout_fast_s
+        ),
+        timeout_thinking_s=(
+            args.llm_timeout_thinking
+            if args.llm_timeout_thinking is not None
+            else base_cfg.timeout_thinking_s
+        ),
+        health_timeout_s=base_cfg.health_timeout_s,
+        health_ttl_s=base_cfg.health_ttl_s,
+        temperature=base_cfg.temperature,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    llm_cfg = _build_llm_config_from_args(args)
+    default_exec: ExecutionMode = (
+        "deterministic" if (args.mode == "demo" or args.deterministic) else "agentic"
+    )
     svc_cfg = DesktopUIServiceConfig(
         mode=args.mode,
         session_db_path=None if args.mode == "demo" else args.session_db,
         ledger_db_path=None if args.mode == "demo" else args.ledger_db,
         m6_artifacts_dir=args.m6_artifacts_dir,
         plotly_local_path=args.plotly_js,
+        default_execution_mode=default_exec,
+        llm_config=llm_cfg,
     )
     srv_cfg = DesktopUIServerConfig(
         host=args.host,

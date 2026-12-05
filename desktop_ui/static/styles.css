@@ -121,7 +121,7 @@ select {
   position: absolute;
   right: 0;
   top: calc(100% + 0.5rem);
-  width: 310px;
+  width: 330px;
   max-width: calc(100vw - 2rem);
   padding: 0.875rem 1rem;
   border-radius: var(--md-sys-shape-corner-large);
@@ -169,6 +169,16 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.popover-summary-text {
+  color: var(--md-sys-color-on-surface);
+  font-size: var(--md-sys-typescale-body-small-size);
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
 }
 
 /* --------------------------------------------------------------------------

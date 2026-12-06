@@ -3,7 +3,7 @@
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)
 ![OMOP CDM v5.4](https://img.shields.io/badge/OMOP%20CDM-v5.4-0D9488)
-![Tests 516 Passing](https://img.shields.io/badge/Tests-516%20passing-16A34A)
+![Tests 517 Passing](https://img.shields.io/badge/Tests-517%20passing-16A34A)
 ![Import Linter 10/10 Kept](https://img.shields.io/badge/import--linter-10%2F10%20kept-16A34A)
 ![License MIT](https://img.shields.io/badge/License-MIT-F59E0B)
 
@@ -30,7 +30,7 @@ uv run python scripts/stage_plotly_js.py
 # 3. Launch the local UI in offline fixture mode at http://127.0.0.1:8765
 ./scripts/launch.sh --demo
 
-# 4. Run the offline pre-merge regression gate (ruff, import-linter, 465 tests, holdout seal)
+# 4. Run the offline pre-merge regression gate (ruff, import-linter, 466 tests, holdout seal)
 uv run --offline python -m eval_lab.cli regression-gate --profile offline
 ```
 
@@ -41,7 +41,13 @@ uv run --offline python -m eval_lab.cli regression-gate --profile offline
 
 ## Interface Preview
 
-<!-- SCREENSHOTS_PENDING: add Tier 1, Tier 2, and Tier 3 Light-Mode captures under docs/assets/ -->
+![Tier 1 — Executive Brief, Non-Suppressible Caveats & Plotly Surface](docs/assets/tier1-executive-brief.png)
+*Tier 1 Executive Surface — 3-beat grounded narrative, active cohort chips, non-suppressible clinical/DQ caveats, interactive Plotly chart, and formula-safe XLSX/CSV/PNG exports.*
+
+| Tier 2 — Clinical Verification & Cohort Rollback | Tier 3 — SQL/EXPLAIN & M6 Ablation Inspector |
+| :---: | :---: |
+| ![Tier 2 Clinical Verification Drawer](docs/assets/tier2-clinical-verification.png) | ![Tier 3 Engineering & M6 Ablation Inspector](docs/assets/tier3-engineering-ablation.png) |
+| *Resolved OMOP `C4` concepts, unit homogeneity, `C5` timeline with 1-click `UNDO_STEP`, and `C7` statistical diagnostics.* | *Generated PostgreSQL SQL, `C6` `EXPLAIN` operators, `C2` Kahn DQ metrics, latency waterfall, and M6 ablation telemetry.* |
 
 The local web interface ([`desktop_ui/`](desktop_ui/)) is a zero-build, loopback-only (`127.0.0.1`) progressive-disclosure shell wired strictly to the frozen `C9 TriModalResponseEnvelope`:
 
@@ -113,7 +119,7 @@ flowchart TD
 
 | Gate | Verified Result | Source |
 | :--- | :--- | :--- |
-| **Test Suite** | `516 / 516` passing (`465` offline unit/contract/AST/XSS + `51` live PostgreSQL 18 integration) | `pyproject.toml`, `eval_lab.cli` |
+| **Test Suite** | `517 / 517` passing (`466` offline unit/contract/AST/XSS + `51` live PostgreSQL 18 integration) | `pyproject.toml`, `eval_lab.cli` |
 | **Import Boundaries** | `10 / 10` `import-linter` contracts `KEPT` (`101` files, `359` dependencies, `0` broken) | `uv run --offline lint-imports` |
 | **Code Formatting & Lint** | `174` files Ruff-formatted, `0` Ruff lint errors | `uv run --offline ruff check .` |
 | **Vocabulary Search Reduction** | `99.90%` reduction (`6,364` `mart_active_concepts` vs. `6,475,735` total `vocab.concept` rows) | [`docs/milestone_receipts/M2_receipt.md`](docs/milestone_receipts/M2_receipt.md) |
@@ -227,7 +233,7 @@ ClinicalPrism/
 ├── docs/
 │   ├── adr/                    # Architecture Decision Records (0001-0010)
 │   └── milestone_receipts/     # Verbatim milestone verification receipts
-└── tests/                      # 516 unit, contract, AST, security, UI & live PG18 tests
+└── tests/                      # 517 unit, contract, AST, security, UI & live PG18 tests
 ```
 
 ### Manifest Provenance Note

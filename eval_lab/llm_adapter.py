@@ -71,20 +71,23 @@ def resolve_llm_api_key(
             return val.strip()
 
     for account in (provider, "default"):
-        proc = subprocess.run(
-            [
-                "security",
-                "find-generic-password",
-                "-s",
-                keychain_service,
-                "-a",
-                account,
-                "-w",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                [
+                    "security",
+                    "find-generic-password",
+                    "-s",
+                    keychain_service,
+                    "-a",
+                    account,
+                    "-w",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
         if proc.returncode == 0 and proc.stdout.strip():
             return proc.stdout.strip()
     return None

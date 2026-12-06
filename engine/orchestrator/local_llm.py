@@ -130,20 +130,23 @@ def _parse_non_negative_float(raw: str | None, default: float, name: str) -> flo
 
 def _lookup_keychain_api_key(service: str) -> str | None:
     for account in ("local_gemma4", "openai_compat", "default"):
-        proc = subprocess.run(
-            [
-                "security",
-                "find-generic-password",
-                "-s",
-                service,
-                "-a",
-                account,
-                "-w",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                [
+                    "security",
+                    "find-generic-password",
+                    "-s",
+                    service,
+                    "-a",
+                    account,
+                    "-w",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
         if proc.returncode == 0 and proc.stdout.strip():
             return proc.stdout.strip()
     return None

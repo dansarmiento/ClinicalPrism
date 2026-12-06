@@ -1131,3 +1131,24 @@ printf 'header = "Authorization: Bearer %s"\n' "$_esc"
     lines = proc.stdout.splitlines()
     assert len(lines) == 1
     assert lines[0] == r'header = "Authorization: Bearer tok\"with\\slashandinjection"'
+
+
+def test_keychain_lookup_returns_none_when_security_binary_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Missing macOS `security` binary (e.g. Linux CI) yields api_key=None without raising."""
+    calls: list[Sequence[str]] = []
+
+    def _raise_missing_security(cmd: Sequence[str], *args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        calls.append(cmd)
+        if cmd and cmd[0] == "security":
+            raise FileNotFoundError(2, "No such file or directory", "security")
+        raise AssertionError(f"Unexpected subprocess command: {cmd!r}")
+
+    monkeypatch.setattr(local_llm_mod.subprocess, "run", _raise_missing_security)
+
+    cfg = LocalLLMConfig.from_env(environ={}, resolve_keychain=True)
+    assert cfg.api_key is None
+    assert len(calls) == 1
+    assert calls[0][0] == "security"
